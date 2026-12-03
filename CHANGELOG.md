@@ -8,11 +8,11 @@ Appium and WebdriverIO. Web behaviour is unchanged except for the items under
 
 ### Breaking
 
-- **Depends on `@civitas-cerebrum/element-repository` `^0.4.0`** (was `^0.3.4`).
+- **Depends on `@civitas-cerebrum/element-repository` `^0.3.5`** (was `^0.3.4`).
   Its `webdriverio` peer moves to `^10` (element-repository 0.3.4 declared
   `^9.27`), so the effective `webdriverio` range for platform runs is `^10`.
   **Migration:** upgrade both packages together; a project that depends on
-  element-repository directly moves that range to `^0.4.0`.
+  element-repository directly moves that range to `^0.3.5`.
 - **Deep imports moved** from `dist/interactions/*` to `dist/playwright/*`:
   `interactions/Interaction` → `playwright/PlaywrightInteractions`,
   `interactions/Verification` → `playwright/PlaywrightVerifications`,

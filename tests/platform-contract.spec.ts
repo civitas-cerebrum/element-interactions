@@ -434,7 +434,7 @@ for (const platform of DEVICE_PLATFORMS) {
             }
         });
 
-        test('RANDOM and ATTRIBUTE answer "No elements found" for a dead session too: by itself it is never a no-match', async () => {
+        test('RANDOM and ATTRIBUTE pass a dead session through as the fatal error it is: never a no-match', async () => {
             for (const options of [
                 { strategy: SelectionStrategy.RANDOM },
                 { strategy: SelectionStrategy.ATTRIBUTE, attribute: 'name', value: 'red' },
@@ -443,9 +443,8 @@ for (const platform of DEVICE_PLATFORMS) {
                 mock.failWith(driverError('invalid session id', 'invalid session id: the session is gone'));
                 const repo = new ElementRepository(mock.driver, PAGES, { platform, timeout: 1 });
                 const error = await repo.get('items', 'Screen', options).then(() => undefined, (e: unknown) => e);
-                // element-repository hides the dead session behind its "no elements" message.
-                expect((error as Error).message, options.strategy).toBe(`No elements found for 'items' on 'Screen'`);
-                expect(isFatalDriverError(error), options.strategy).toBe(false);
+                expect((error as Error).message, options.strategy).toMatch(/invalid session id/);
+                expect(isFatalDriverError(error), options.strategy).toBe(true);
                 expect(isNoMatchAnswer(error), options.strategy).toBe(false);
             }
         });
