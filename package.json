@@ -62,7 +62,7 @@
   "license": "MIT",
   "dependencies": {
     "@civitas-cerebrum/context-store": "^0.0.2",
-    "@civitas-cerebrum/element-repository": "^0.4.0",
+    "@civitas-cerebrum/element-repository": "^0.3.5",
     "@civitas-cerebrum/email-client": "^0.0.10",
     "@civitas-cerebrum/sql-client": "^0.1.2",
     "@civitas-cerebrum/wasapi": "^0.0.5",
@@ -71,7 +71,10 @@
   },
   "overrides": {
     "nodemailer": "^10.3.1",
-    "html-to-text": "10.0.1"
+    "html-to-text": "10.0.1",
+    "readdir-glob": {
+      "minimatch": "^11.0.8"
+    }
   },
   "peerDependenciesMeta": {
     "webdriverio": {

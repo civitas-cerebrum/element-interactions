@@ -8,9 +8,10 @@ import { DEVICE_PLATFORMS, driverError, mockUiDriver, type MockNarrowing, type M
  * A `.byText()` selection on a selector element-repository can narrow (an
  * accessibility id here; also a class chain or predicate on iOS, an XPath or
  * a full resource id on Android) is answered from its native narrowed
- * queries: a hit is read and judged, and a narrowed miss is a clean miss,
- * with no full pass over the list. The device verdicts (absence,
- * `not.visible`, `visible.toBeFalse()`) therefore rest on those queries.
+ * queries: a hit is read and judged. A narrowed miss is not final on its
+ * own: element-repository confirms it (a snapshot-depth check and, where
+ * that cannot rule a match out, one full pass) before it reports a clean
+ * miss, so absence never rests on the narrowed queries alone.
  * The mock's `'oracle'` mode answers them as the native query would.
  */
 
@@ -67,13 +68,12 @@ for (const platform of DEVICE_PLATFORMS) {
             expect(traffic(mock).narrowed).toBeGreaterThan(0);
         });
 
-        test('a narrowed clean miss: verifyAbsence and not.visible pass, without a full pass', async () => {
+        test('a narrowed miss that the confirming pass agrees with: verifyAbsence and not.visible pass', async () => {
             const { steps, mock } = deviceSteps(platform, items());
             await steps.on('items', 'Screen').byText('Purple 9').verifyAbsence();
             await steps.on('items', 'Screen').byText('Purple 9').not.visible.toBeTrue();
             await steps.on('items', 'Screen').byText('Purple 9').visible.toBeFalse();
             expect(traffic(mock).narrowed).toBeGreaterThan(0);
-            expect(traffic(mock).fullPasses).toBe(0);
         });
 
         test('a narrowed hit whose text read fails (stale) is no answer: verifyAbsence fails', async () => {
@@ -85,18 +85,16 @@ for (const platform of DEVICE_PLATFORMS) {
             expect(absence?.message).toMatch(/stale element reference/);
             const hidden = await caught(async () => { await steps.on('items', 'Screen').byText('Green 2').not.visible.toBeTrue(); });
             expect(hidden?.message).toMatch(/not to be true/);
-            expect(traffic(mock).fullPasses, 'the narrowed hit is the answer: no full pass reads the list').toBe(0);
         });
 
-        test('documents an element-repository limit: a narrowed miss deeper than appium:snapshotMaxDepth (Android; XCUITest has its own snapshot depth) reads as absent', async () => {
-            // The node is shown and the full pass finds it, but the native
-            // query does not see it (on Android: deeper than
-            // `appium:snapshotMaxDepth`). element-repository takes the
-            // narrowed miss as a clean miss, so absence passes. If
-            // element-repository changes that, this test shows it.
+        test('a shown row the narrowed queries cannot see (deeper than the snapshot depth) is never read as absent', async () => {
+            // The node is shown but the native query does not see it (on
+            // Android: deeper than `appium:snapshotMaxDepth`). element-repository
+            // confirms a narrowed miss with a full pass, which finds the row.
             const deep = items({ beyondQueryDepth: true });
-            await deviceSteps(platform, deep).steps.on('items', 'Screen').byText('Green 2').verifyAbsence();
-            // The same tree read by the full pass (the narrowed queries rejected): the shown row fails absence.
+            const narrowed = await caught(() => deviceSteps(platform, deep).steps.on('items', 'Screen').byText('Green 2').verifyAbsence());
+            expect(narrowed?.message).toMatch(/Last value: true/);
+            // The same tree with the narrowed queries rejected: the full pass gives the same verdict.
             const full = await caught(() => deviceSteps(platform, deep, 'reject').steps.on('items', 'Screen').byText('Green 2').verifyAbsence());
             expect(full?.message).toMatch(/Last value: true/);
         });
