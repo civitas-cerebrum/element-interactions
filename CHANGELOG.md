@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Appium 4 is supported, next to Appium 3.** No code change was needed: the
+  library sends only W3C commands and the drivers' `mobile:` commands, none of
+  which Appium 4 removed. The README section "Appium versions" pairs each
+  Appium major with its driver majors and lists what an Appium 4 server does
+  differently; "What is verified" records the side-by-side Android emulator
+  run (Appium 3.9.1 and 4.0.2) and the iOS simulator run on Appium 4.
+- **The platform workflow runs on both Appium majors.** `.github/workflows/platform.yml`
+  runs the Android emulator and iOS simulator jobs once on Appium 3.9.1 and
+  once on Appium 4.0.2, each with the driver made for that major. The iOS job
+  warms the `xcrun` SDK lookup before the WebDriverAgent prebuild and opens one
+  warm-up session before the spec.
+
 ## 0.4.0 — 2026-11-23
 
 Platform testing: the same `Steps` API on native Android and iOS apps through

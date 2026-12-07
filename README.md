@@ -548,7 +548,7 @@ npm i -D webdriverio@^10
 
 It is imported on the first session start, never at load time; a platform run without it fails with `webdriverio is not installed: install webdriverio@^10 ...`. WebdriverIO 10 declares Node `>=22.23.4 <23 || >=24.22.1 <25 || >=26.12.1` in its `engines`; use a matching Node version for platform runs.
 
-You also need an Appium server with the UiAutomator2 (Android) and/or XCUITest (iOS) driver, and a device, emulator or simulator it can reach.
+You also need an Appium server with the UiAutomator2 (Android) and/or XCUITest (iOS) driver, and a device, emulator or simulator it can reach. Appium 3 and Appium 4 servers are both supported ([Appium versions](#appium-versions)).
 
 **TypeScript and the Appium API.** The package's typings name the driver type `WebdriverIO.Browser`. So that web projects compile without `webdriverio`, an empty global `WebdriverIO.Browser` interface ships with the typings; it merges with WebdriverIO's full one when `webdriverio` is installed. If you use the Appium API in TypeScript (the `driver` fixture, `AppiumFactory`, a custom `SessionProvider`), make WebdriverIO's global types visible: add `import type {} from 'webdriverio';` to one file of the project (for example the fixture file), or `"types": ["webdriverio"]` to `compilerOptions` in `tsconfig.json`. Without `skipLibCheck`, WebdriverIO 10's own declarations also need `puppeteer-core` types to be resolvable.
 
@@ -871,15 +871,40 @@ Besides the classes above, the package exports these for platform code:
 * **Session:** `ServerOptions`, `SessionOptions`, `SessionStartContext`, `SessionProvider`, `AppiumSessionProviderOptions`, `AppiumClientOptions`, `WebdriverioLogLevel`, `WebdriverioModule`, `AppiumFactoryOptions`, `AppiumDriver`, `PlaywrightFactoryOptions`.
 * **Errors:** `PlatformNotSupportedError`, `PollTimeoutError`, `ProbeTimeoutError`, `MissingAppIdError`, `AppNotInForegroundError` (see [Errors](#platform-steps)).
 
+### Appium versions
+
+The library reaches the server through WebdriverIO 10 and sends only W3C commands and the drivers' `mobile:` commands, so the same code runs on an Appium 3 and on an Appium 4 server, with no setting to choose between them.
+
+| Appium server | UiAutomator2 driver | XCUITest driver | Node on the server's machine |
+|---|---|---|---|
+| 3.x | 8.x | up to 12.x | as Appium 3 requires |
+| 4.x | 9.x or 10.x | 13.x | `^22.22.2 \|\| ^24.15.0 \|\| >=26` |
+
+A driver major is made for one Appium major (its `peerDependencies.appium`), so the server and its drivers are upgraded together. An Appium 4 server still loads a driver made for Appium 3, with a start-up warning that it "may be incompatible with the current version of Appium"; that pairing is not tested here, so treat the warning as a setup fault and install the matching driver.
+
+What changes for a project when its server moves to Appium 4 (checked against 4.0.2):
+
+* **Removed server flags stop the server.** `--allow-cors`, `--strict-caps` and the other flags Appium 4 removed are refused at start (`Unrecognized arguments`). Drop them from the start command; CORS is now `--allow-insecure=*:cors`.
+* **A negative `appium:newCommandTimeout` is refused** at session start (`Invalid newCommandTimeout value`). Appium 3 accepted it.
+* **Capabilities Appium 4 removed are ignored, not refused.** A file that still sets one (`appium:eventTimings`, for example) opens a session as before.
+* **The server logs at `info` by default.** Start it with `--log-level debug` when a failure needs the driver's detail in the Appium log.
+* **The legacy JSONWP routes are gone** (`GET /session/:id` answers 405, among others). The library calls none of them.
+
 ### CI
 
 `.github/workflows/platform.yml` runs the cross-platform spec (`tests/cross-platform`) on an Android emulator against the test app `com.civitas.testapp` and on an iOS simulator against the built-in Settings app, read-only. The Android job checks out the public [android-test-app](https://github.com/civitas-cerebrum/android-test-app) repository at a pinned commit, builds its debug APK with Gradle (JDK 17) and installs it on the emulator with `adb install` before the run; the capabilities file only names the app (`appium:appPackage`, `appium:appActivity`) and never installs it. It is **manual only** (`workflow_dispatch`): it does not run on push or pull request until a maintainer changes the trigger. Its status is under [What is verified](#what-is-verified).
 
-The iOS job prebuilds WebDriverAgent (`appium driver run xcuitest build-wda`) before the session opens, and both jobs run Playwright with `--timeout=600000` to leave room for emulator / simulator start-up and the first session.
+Each job runs once per supported Appium major, with the driver made for it: Appium 3.9.1 with UiAutomator2 8.7.3 and XCUITest 12.22.8, and Appium 4.0.2 with UiAutomator2 10.6.0 and XCUITest 13.8.6.
+
+The iOS job prebuilds WebDriverAgent (`appium driver run xcuitest build-wda`) and then opens and closes one session before the spec starts, so the first build and launch of WebDriverAgent on a fresh runner is not charged to a test's session request; both jobs run Playwright with `--timeout=600000` to leave room for emulator / simulator start-up and the first session.
 
 ### What is verified
 
 The library is unit-tested on both platforms with mock drivers, and the cross-platform spec runs on web in the default suite. `tests/cross-platform/appGuard.spec.ts` (the device-app guard) and `tests/cross-platform/hasEntry.spec.ts` are unit tests: they run in the default suite, not on a device, and the platform config leaves them out.
+
+**Appium 3 and Appium 4 side by side (Android emulator, Android 14, the project's Android test app), on 2026-12-07, release 0.4.0 with WebdriverIO 10.2.0.** **An emulator run is an emulator result, never verification on a real device.** The project's step acceptance suite (366 tests) ran once against Appium 3.9.1 with the UiAutomator2 driver 8.7.3 and once against Appium 4.0.2 with the UiAutomator2 driver 10.6.0, on emulators of the same image: 362 and 363 of 366 passed. The same three tests failed on both servers with the same errors (`acceptAlert` and `dismissAlert` on the modal dialog: `No alert is present on the screen`; `scrollUntilFound` up: the swipe limit). One rotation test failed in the Appium 3 run (`Screen rotation cannot be changed`) and passed three of three reruns on that server. No test passed on Appium 3 and failed on Appium 4.
+
+**Appium 4 on the iOS simulator (CI, 2026-12-07).** A simulator result, never device verification. The workflow's iOS job on Appium 4.0.2 with the XCUITest driver 13.8.6 (iPhone 16 Pro simulator, Xcode 16.4, the Settings app, read-only) passed the cross-platform spec: 2 of 2. The state-changing iOS paths have not been run on Appium 4; every `mobile:` command they send is present in the XCUITest driver 13 with the arguments the library passes.
 
 **Verified on a real Android phone (Android 17, the project's Android test app `com.civitas.testapp`):** Appium 3 with the UiAutomator2 driver, WebdriverIO 10, on 2026-11-26, at commit 34766fa: 24 of 24 tests passed. Source: `tests/live/android-testapp.spec.ts` and `tests/cross-platform/navigation.spec.ts`.
 
