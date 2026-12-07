@@ -19,7 +19,7 @@ const PERMISSION_ACCESS: Record<PermissionState, 'yes' | 'no' | 'unset'> = {
     reset: 'unset',
 };
 
-/** iOS (XCUITest driver). Every command is a W3C or `mobile:` command of Appium 3. */
+/** iOS (XCUITest driver). Every command is a W3C or `mobile:` command that Appium 3 and Appium 4 both serve. */
 export const iosStrategy: PlatformStrategy = Object.freeze({
     platform: 'ios',
     implemented: true,
