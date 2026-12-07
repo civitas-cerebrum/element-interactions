@@ -192,7 +192,12 @@ jobs:
         # script), so most of the xcodebuild work happens outside the Playwright
         # timeout. The session still runs xcodebuild, but it rebuilds
         # incrementally on top of this build instead of from scratch.
-        run: appium driver run xcuitest build-wda
+        # The first `xcrun --sdk` lookup on a fresh runner can take longer than
+        # the 15 s the driver's build script allows it; asking once here fills
+        # xcrun's cache so the script's own lookup answers at once.
+        run: |
+          xcrun --sdk iphonesimulator --show-sdk-version
+          appium driver run xcuitest build-wda
 
       - name: 🧾 Write the capabilities file (simulator, Settings)
         env:
