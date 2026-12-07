@@ -218,6 +218,18 @@ jobs:
           for i in $(seq 1 30); do curl -sf "${APPIUM_URL}/status" && exit 0; sleep 2; done
           echo "Appium did not start"; cat appium-ios.log; exit 1
 
+      - name: 🔥 Open and close one session (builds and launches WebDriverAgent)
+        # The first session on a fresh runner builds WebDriverAgent for the
+        # booted simulator, which can take longer than a test's session request
+        # waits. One session opened here with a long limit pays that cost, so
+        # the spec's own sessions open in seconds.
+        run: |
+          BODY=$(jq -c '{capabilities: {alwaysMatch: ., firstMatch: [{}]}}' tests/capabilities/ci-ios-simulator.local.json)
+          ID=$(curl -s --max-time 1200 -H 'content-type: application/json' -d "$BODY" "${APPIUM_URL}/session" | jq -r '.value.sessionId // empty')
+          if [ -z "$ID" ]; then echo "The warm-up session did not open"; tail -n 80 appium-ios.log; exit 1; fi
+          curl -sf -X DELETE "${APPIUM_URL}/session/${ID}" > /dev/null
+          echo "Warm-up session opened and closed"
+
       - name: 🧪 Run the cross-platform spec on the simulator
         run: E2E_PLATFORM=ios E2E_CAPABILITIES=tests/capabilities/ci-ios-simulator.local.json APPIUM_URL=http://127.0.0.1:4723 npx playwright test -c playwright.platform.config.ts --timeout=600000 tests/cross-platform
 
