@@ -112,8 +112,10 @@ export class AppiumInteractions implements IInteractions {
         return await this.click(element, { ifPresent: true, timeout: options?.timeout }) as boolean;
     }
 
+    // A device command does not wait for its element (the driver's implicit wait is 0) and a device lookup returns
+    // at once, so each action waits here, up to the timeout and only as long as the element takes to appear.
     async fill(element: Element, text: string): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
+        await this.utils.waitForState(element, 'visible', this.timeout);
         await element.fill(text, { timeout: this.timeout });
     }
 
@@ -176,27 +178,27 @@ export class AppiumInteractions implements IInteractions {
     }
 
     async typeSequentially(element: Element, text: string, delay?: number): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
+        await this.utils.waitForState(element, 'visible', this.timeout);
         await element.pressSequentially(text, delay, { timeout: this.timeout });
     }
 
     async doubleClick(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
+        await this.utils.waitForState(element, 'visible', this.timeout);
         await element.doubleClick({ timeout: this.timeout });
     }
 
     async check(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
+        await this.utils.waitForState(element, 'visible', this.timeout);
         await element.check({ timeout: this.timeout });
     }
 
     async uncheck(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
+        await this.utils.waitForState(element, 'visible', this.timeout);
         await element.uncheck({ timeout: this.timeout });
     }
 
     async clearInput(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
+        await this.utils.waitForState(element, 'visible', this.timeout);
         await element.clear({ timeout: this.timeout });
     }
 

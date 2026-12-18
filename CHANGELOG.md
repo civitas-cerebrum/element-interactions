@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`steps.whenItAppears(elementName, pageName, handler, options?)` and `steps.stopWatching(elementName, pageName)`:
+  handle a screen that may or may not appear when it appears, instead of waiting for it.** A prompt, a sheet or a
+  screen an app opens on some launches only used to need `waitForState(…, { optional: true, timeout })`, which waits
+  out the whole timeout whenever the screen does not come; two of them in a row waited out both. On a live Android
+  run (a checkout test, 2026-12-18) 32 s of 95 s was such waits: 8 s for live order tracking and 8 s for a voucher
+  prompt, on the way to Home in the setup and again in the cleanup, then 5 s for an item sheet and 3 s for a leftover
+  payment tab, none of which appeared.
+  - **Web:** Playwright's `page.addLocatorHandler` (`times` passed on); `stopWatching` removes it.
+  - **Android / iOS:** a WebDriver session takes one command at a time, so nothing watches in the background. The
+    screen is checked (one quick read) right before every step for `watchMs` after registering (default 10 s, for a
+    screen that arrives a few seconds after the one a step acts on is showing), and, whatever `watchMs`, while any
+    step waits for its element: the wait runs in one-second slices and checks between them. When the screen is
+    visible its handler runs, then the step goes on. A step whose element is already there pays nothing extra
+    outside the window. A handler's own steps never run a handler; `times` limits how often it runs; registering the
+    same element again restarts the window (after a relaunch).
+  - **Not covered on a device:** a screen that arrives in the middle of a step, after its check and before its
+    tap, is caught by the next step's check or wait, not by that step.
+
+### Changed
+
+- **Device actions wait for their element themselves, up to the timeout.** `fill`, `typeSequentially`, `doubleClick`,
+  `check`, `uncheck`, `clearInput` (wait until visible) and `getText`, `getAttribute`, `getInputValue` (wait until
+  attached) used a 2 s soft probe and then acted at once: a device command does not wait (the driver's implicit wait
+  is 0), so an element slower than that failed. element-repository's device lookups ran a swallowed 2 s attach probe
+  that covered for it; without it (element-repository, lazy device lookups) a `fill` on a screen still opening
+  failed live. They now wait like `click`: only as long as the element takes, and the timeout error names the element.
+  `getBoundingBox` keeps its soft probe (it returns `null` for an element that is not there).
+
 ## 0.4.0 — 2026-11-23
 
 Platform testing: the same `Steps` API on native Android and iOS apps through
