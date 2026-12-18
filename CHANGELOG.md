@@ -32,10 +32,9 @@
 
 ### Requires
 
-- **A wasapi release with the exchange hook** (`WasapiClient.onExchange`,
-  `getCallId`) before this ships: the dependency range moves from `^0.0.5` to
-  that release. With wasapi 0.0.5 the steps work as before and no transcript is
-  recorded (detected at run time).
+- **wasapi 0.0.6** (`^0.0.6`, was `^0.0.5`): its exchange hook (`onExchange`,
+  `getCallId`) records the calls. With an older wasapi the steps work as before
+  and no transcript is recorded (detected at run time).
 
 ## 0.4.0 — 2026-11-23
 
