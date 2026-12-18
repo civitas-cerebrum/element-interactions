@@ -10,9 +10,40 @@ import { log } from '../logger/Logger';
  */
 export class Utils implements IUtils {
     static readonly SOFT_PROBE_MS = 2_000;
+    /** How long a wait runs before it checks the screens `Steps.whenItAppears` registered, then waits on. */
+    static readonly INTERRUPT_SLICE_MS = 1_000;
     private readonly timeout: number;
+    private interruptCheck: (() => Promise<boolean>) | undefined;
     constructor(timeout: number = 30000) {
         this.timeout = timeout;
+    }
+
+    /** See {@link IUtils.setInterruptCheck}. */
+    public setInterruptCheck(check: (() => Promise<boolean>) | undefined): void {
+        this.interruptCheck = check;
+    }
+
+    /**
+     * `element.waitFor` up to `timeout`; with an interrupt check set, in slices of {@link INTERRUPT_SLICE_MS}: after
+     * each slice the element did not reach `state` in, the check runs (a registered screen that has appeared is
+     * handled), and the wait goes on until `timeout`. An element already in its state answers at once, so a step
+     * pays nothing for the check unless it was waiting anyway.
+     */
+    private async waitWithInterrupts(element: Element, state: 'visible' | 'attached' | 'hidden' | 'detached', timeout: number): Promise<void> {
+        const check = this.interruptCheck;
+        if (!check) { await element.waitFor({ state, timeout }); return; }
+        const deadline = Date.now() + timeout;
+        for (;;) {
+            const left = deadline - Date.now();
+            try {
+                await element.waitFor({ state, timeout: Math.max(1, Math.min(left, Utils.INTERRUPT_SLICE_MS)) });
+                return;
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                if (message.includes('strict mode violation') || deadline - Date.now() <= 0) throw error;
+                await check();
+            }
+        }
     }
 
     /** Returns the current timeout value. */
@@ -47,7 +78,7 @@ export class Utils implements IUtils {
     ): Promise<boolean> {
         const effectiveTimeout = timeout ?? this.timeout;
         try {
-            await element.waitFor({ state, timeout: effectiveTimeout });
+            await this.waitWithInterrupts(element, state, effectiveTimeout);
             return true;
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

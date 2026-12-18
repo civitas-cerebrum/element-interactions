@@ -14,5 +14,11 @@ export interface IUtils {
         optional?: boolean,
     ): Promise<boolean>;
     pace(ms: number): Promise<void>;
+    /**
+     * Device families: a check `waitForState` runs while the element it waits for is not there yet (see
+     * `Steps.whenItAppears`). It handles a registered screen that has appeared and resolves `true` when it did.
+     * `undefined` removes it. Web families leave it out: Playwright's locator handlers do this on the page.
+     */
+    setInterruptCheck?(check: (() => Promise<boolean>) | undefined): void;
     repeat<T>(fn: (index: number) => Promise<T> | T, times: number, options?: { intervalMs?: number }): Promise<T[]>;
 }
