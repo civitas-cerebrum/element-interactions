@@ -24,6 +24,9 @@ name: 📱 Platform (Android emulator, iOS simulator)
 #   with `--timeout=600000` added for headroom (emulator / simulator start-up,
 #   driver server install); the config's own 180 s stays the local default.
 # - The written capabilities files are named *.local.json (ignored by version control).
+# - Both jobs run once per supported Appium major (the `server` matrix): each
+#   entry pins the server and the driver release made for it. A driver major
+#   targets one Appium major, so the two are always changed together.
 
 on:
   workflow_dispatch:
@@ -32,9 +35,6 @@ permissions:
   contents: read
 
 env:
-  APPIUM_VERSION: '3.9.1'
-  UIAUTOMATOR2_DRIVER_VERSION: '8.7.3'
-  XCUITEST_DRIVER_VERSION: '12.22.8'
   APPIUM_URL: 'http://127.0.0.1:4723'
   # The commit of civitas-cerebrum/android-test-app whose debug APK the
   # android-emulator job builds and installs.
@@ -42,8 +42,18 @@ env:
 
 jobs:
   android-emulator:
+    name: android-emulator (Appium ${{ matrix.server.appium }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        server:
+          - { appium: '3.9.1', uiautomator2: '8.7.3' }
+          - { appium: '4.0.2', uiautomator2: '10.6.0' }
+    env:
+      APPIUM_VERSION: ${{ matrix.server.appium }}
+      UIAUTOMATOR2_DRIVER_VERSION: ${{ matrix.server.uiautomator2 }}
 
     steps:
       - name: 🗂️ Checkout repository
@@ -124,7 +134,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: platform-android-emulator
+          name: platform-android-emulator-appium-${{ matrix.server.appium }}
           path: |
             playwright-report/
             test-results/
@@ -132,8 +142,18 @@ jobs:
           if-no-files-found: ignore
 
   ios-simulator:
+    name: ios-simulator (Appium ${{ matrix.server.appium }})
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        server:
+          - { appium: '3.9.1', xcuitest: '12.22.8' }
+          - { appium: '4.0.2', xcuitest: '13.8.6' }
+    env:
+      APPIUM_VERSION: ${{ matrix.server.appium }}
+      XCUITEST_DRIVER_VERSION: ${{ matrix.server.xcuitest }}
 
     steps:
       - name: 🗂️ Checkout repository
@@ -172,7 +192,12 @@ jobs:
         # script), so most of the xcodebuild work happens outside the Playwright
         # timeout. The session still runs xcodebuild, but it rebuilds
         # incrementally on top of this build instead of from scratch.
-        run: appium driver run xcuitest build-wda
+        # The first `xcrun --sdk` lookup on a fresh runner can take longer than
+        # the 15 s the driver's build script allows it; asking once here fills
+        # xcrun's cache so the script's own lookup answers at once.
+        run: |
+          xcrun --sdk iphonesimulator --show-sdk-version
+          appium driver run xcuitest build-wda
 
       - name: 🧾 Write the capabilities file (simulator, Settings)
         env:
@@ -193,6 +218,18 @@ jobs:
           for i in $(seq 1 30); do curl -sf "${APPIUM_URL}/status" && exit 0; sleep 2; done
           echo "Appium did not start"; cat appium-ios.log; exit 1
 
+      - name: 🔥 Open and close one session (builds and launches WebDriverAgent)
+        # The first session on a fresh runner builds WebDriverAgent for the
+        # booted simulator, which can take longer than a test's session request
+        # waits. One session opened here with a long limit pays that cost, so
+        # the spec's own sessions open in seconds.
+        run: |
+          BODY=$(jq -c '{capabilities: {alwaysMatch: ., firstMatch: [{}]}}' tests/capabilities/ci-ios-simulator.local.json)
+          ID=$(curl -s --max-time 1200 -H 'content-type: application/json' -d "$BODY" "${APPIUM_URL}/session" | jq -r '.value.sessionId // empty')
+          if [ -z "$ID" ]; then echo "The warm-up session did not open"; tail -n 80 appium-ios.log; exit 1; fi
+          curl -sf -X DELETE "${APPIUM_URL}/session/${ID}" > /dev/null
+          echo "Warm-up session opened and closed"
+
       - name: 🧪 Run the cross-platform spec on the simulator
         run: E2E_PLATFORM=ios E2E_CAPABILITIES=tests/capabilities/ci-ios-simulator.local.json APPIUM_URL=http://127.0.0.1:4723 npx playwright test -c playwright.platform.config.ts --timeout=600000 tests/cross-platform
 
@@ -200,7 +237,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: platform-ios-simulator
+          name: platform-ios-simulator-appium-${{ matrix.server.appium }}
           path: |
             playwright-report/
             test-results/
