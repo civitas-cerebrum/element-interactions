@@ -109,6 +109,32 @@ test.describe('whenItAppears on a device', () => {
         expect(Date.now() - t0).toBeLessThan(3_000);
     });
 
+    test('an action or extraction waiting for its element handles a registered screen too, outside watchMs (click, fill, check, getText)', async () => {
+        // the actions' and extractions' own waits (AppiumInteractions / AppiumExtractions) run the check, not only
+        // steps.waitForState: without it a prompt that covers the screen after the window made the step time out
+        const run: Array<[string, (s: Steps) => Promise<unknown>]> = [
+            ['click', (s) => s.click('search', 'HomeScreen')],
+            ['fill', (s) => s.fill('search', 'HomeScreen', 'pizza')],
+            ['check', (s) => s.check('search', 'HomeScreen')],
+            ['getText', (s) => s.getText('search', 'HomeScreen')],
+        ];
+        for (const [name, step] of run) {
+            const { steps, calls, t0 } = app({ promptAtMs: 0, timeout: 6_000 });
+            await steps.whenItAppears('notNow', 'HomeScreen', () => steps.click('notNow', 'HomeScreen'), { watchMs: 0 });
+            await step(steps);
+            expect(calls.filter((c) => c[1] === 'prompt'), `${name}: the prompt was handled`).toHaveLength(1);
+            expect(Date.now() - t0, `${name}: handled after the first one-second slice, not at the timeout`).toBeLessThan(2_500);
+        }
+    });
+
+    test('after stopWatching of the last screen, an action\'s wait no longer checks it', async () => {
+        const { steps, calls } = app({ promptAtMs: 0, timeout: 1_200 });
+        await steps.whenItAppears('notNow', 'HomeScreen', () => steps.click('notNow', 'HomeScreen'), { watchMs: 0 });
+        await steps.stopWatching('notNow', 'HomeScreen');
+        await expect(steps.fill('search', 'HomeScreen', 'pizza')).rejects.toThrow(/not visible/);
+        expect(calls.some((c) => c[1] === 'prompt')).toBe(false);
+    });
+
     test('bad options are refused', async () => {
         const { steps } = app({});
         await expect(steps.whenItAppears('notNow', 'HomeScreen', async () => {}, { times: 0 })).rejects.toThrow(/times must be a positive number/);
@@ -143,5 +169,61 @@ test.describe('whenItAppears on the web', () => {
         await page.evaluate(() => { document.getElementById('prompt')!.hidden = false; });
         await expect(new PlaywrightFactory(page, { timeout: 800, interceptionRetry: false }).createInteractions().click(new WebElement(page.locator('#search')))).rejects.toThrow();
         expect(handled).toBe(1);
+    });
+});
+
+test.describe('device actions wait for their element', () => {
+    /** A target that becomes visible `visibleAtMs` after it is built; its waitFor honours the timeout it is given. */
+    function slowTarget(visibleAtMs: number, timeout: number) {
+        const t0 = Date.now();
+        const calls: Call[] = [];
+        const el = mockElement({
+            selector: '~slow',
+            waitFor: async ({ timeout: limit }: { timeout?: number }) => {
+                const end = Date.now() + (limit ?? 0);
+                while (Date.now() - t0 < visibleAtMs) {
+                    if (Date.now() >= end) throw new Error(`waitFor: ~slow not visible within ${limit} ms`);
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+            },
+        } as never, calls);
+        const mock = mockDriver({ capabilities: CAPS });
+        const factory = new AppiumFactory(mock.driver, 'android', { timeout });
+        return { el, calls, t0, interact: factory.createInteractions(), extract: factory.createExtractions() };
+    }
+
+    test('fill, typeSequentially, doubleClick, check, uncheck and clearInput act once the element shows, past the old 2 s probe', async () => {
+        const actions: Array<[string, (i: ReturnType<typeof slowTarget>['interact'], e: Element) => Promise<unknown>]> = [
+            ['fill', (i, e) => i.fill(e, 'x')], ['pressSequentially', (i, e) => i.typeSequentially(e, 'x')],
+            ['doubleClick', (i, e) => i.doubleClick(e)], ['check', (i, e) => i.check(e)],
+            ['uncheck', (i, e) => i.uncheck(e)], ['clear', (i, e) => i.clearInput(e)],
+        ];
+        await Promise.all(actions.map(async ([command, act]) => {
+            const { el, calls, t0, interact } = slowTarget(2_300, 6_000);
+            await act(interact, el);
+            const done = calls.find((c) => c[0] === command);
+            expect(done, `${command} ran`).toBeTruthy();
+            expect(Date.now() - t0, `${command} waited for the element`).toBeGreaterThanOrEqual(2_250);
+        }));
+    });
+
+    test('the wait and the command share the step timeout: the command gets only what is left of it', async () => {
+        const { el, calls, interact } = slowTarget(1_000, 1_500);
+        await interact.fill(el, 'x');
+        const fill = calls.find((c) => c[0] === 'fill');
+        const { timeout } = fill![2] as { timeout: number };
+        expect(timeout).toBeLessThanOrEqual(600);
+        expect(timeout).toBeGreaterThan(0);
+    });
+
+    test('getText, getAttribute and getInputValue wait until the element is attached, and an element that never comes fails at the timeout', async () => {
+        const slow = slowTarget(2_300, 6_000);
+        expect(await slow.extract.getText(slow.el)).toBe('text');
+        expect(Date.now() - slow.t0).toBeGreaterThanOrEqual(2_250);
+        const never = slowTarget(60_000, 1_000);
+        const t0 = Date.now();
+        await expect(never.extract.getAttribute(never.el, 'name')).rejects.toThrow(/within 1000ms/);
+        await expect(never.extract.getInputValue(never.el)).rejects.toThrow(/within 1000ms/);
+        expect(Date.now() - t0).toBeLessThan(3_500);
     });
 });

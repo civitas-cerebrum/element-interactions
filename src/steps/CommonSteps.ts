@@ -2787,7 +2787,18 @@ export class Steps {
         }
         this.interrupts = this.interrupts.filter((i) => !(i.elementName === elementName && i.pageName === pageName));
         this.interrupts.push({ elementName, pageName, handler, remaining: times, watchUntil: Date.now() + watchMs });
-        this.utils.setInterruptCheck?.(() => this.checkInterrupts(false));
+        this.setInterruptCheck(() => this.checkInterrupts(false));
+    }
+
+    /**
+     * Device platforms: hands the check to every wait a step can run: `waitForState` here, and the element waits
+     * inside the family's actions (`click`, `fill`, `check`, …) and extractions (`getText`, …), which each hold
+     * their own `Utils`.
+     */
+    private setInterruptCheck(check: (() => Promise<boolean>) | undefined): void {
+        this.utils.setInterruptCheck?.(check);
+        this.interact.setInterruptCheck?.(check);
+        this.extract.setInterruptCheck?.(check);
     }
 
     /** Stops handling a screen registered with {@link whenItAppears}. */
@@ -2800,7 +2811,7 @@ export class Steps {
             return;
         }
         this.interrupts = this.interrupts.filter((i) => !(i.elementName === elementName && i.pageName === pageName));
-        if (!this.interrupts.length) this.utils.setInterruptCheck?.(undefined);
+        if (!this.interrupts.length) this.setInterruptCheck(undefined);
     }
 
     /**

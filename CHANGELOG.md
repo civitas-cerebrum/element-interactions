@@ -19,6 +19,8 @@
     visible its handler runs, then the step goes on. A step whose element is already there pays nothing extra
     outside the window. A handler's own steps never run a handler; `times` limits how often it runs; registering the
     same element again restarts the window (after a relaunch).
+    The check runs in every wait a step makes: `waitForState`, the verifications' polls, and the element waits of the
+    actions (`click`, `fill`, `check`, …) and extractions (`getText`, `getAttribute`, `getInputValue`).
   - **Not covered on a device:** a screen that arrives in the middle of a step, after its check and before its
     tap, is caught by the next step's check or wait, not by that step.
 
@@ -29,7 +31,9 @@
   attached) used a 2 s soft probe and then acted at once: a device command does not wait (the driver's implicit wait
   is 0), so an element slower than that failed. element-repository's device lookups ran a swallowed 2 s attach probe
   that covered for it; without it (element-repository, lazy device lookups) a `fill` on a screen still opening
-  failed live. They now wait like `click`: only as long as the element takes, and the timeout error names the element.
+  failed live. They now wait like `click`: only as long as the element takes, and the timeout error names the element. As in
+  `click`, the wait and the command share one timeout (the command gets what the wait left of it), so a step never
+  takes twice its timeout.
   `getBoundingBox` keeps its soft probe (it returns `null` for an element that is not there).
 
 ## 0.4.1 — 2026-12-18

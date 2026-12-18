@@ -31,6 +31,11 @@ export class AppiumExtractions implements IExtractions {
         this.utils = new Utils(timeout);
     }
 
+    /** See {@link IExtractions.setInterruptCheck}: the waits of these extractions check the screens `Steps.whenItAppears` registered. */
+    setInterruptCheck(check: (() => Promise<boolean>) | undefined): void {
+        this.utils.setInterruptCheck(check);
+    }
+
     private get strategy(): PlatformStrategy {
         return strategyFor(this.platform);
     }

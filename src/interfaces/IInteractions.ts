@@ -19,6 +19,11 @@ import type {
  * `rightClick`, `setSliderValue`, `dispatchEvent`, `pressKey`, `pressKeys`.
  */
 export interface IInteractions {
+    /**
+     * Device families: the check `Steps.whenItAppears` registers, run while an action waits for its element (see
+     * `IUtils.setInterruptCheck`). `undefined` removes it. Web families leave it out.
+     */
+    setInterruptCheck?(check: (() => Promise<boolean>) | undefined): void;
     /** Clicks the element. Resolves `false` when `ifPresent` is set and the element is absent. */
     click(element: Element, options?: ClickOptions): Promise<boolean | void>;
     /** Clicks the element if it is present; resolves whether it clicked. */
