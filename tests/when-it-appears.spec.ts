@@ -109,7 +109,7 @@ test.describe('whenItAppears on a device', () => {
         expect(Date.now() - t0).toBeLessThan(3_000);
     });
 
-    test('an action or extraction waiting for its element handles a registered screen too, outside watchMs (click, fill, check, getText)', async () => {
+    test('an action or extraction waiting for its element handles a registered screen too, outside watchMs (click, fill, check, getText, steps.on(…).click)', async () => {
         // the actions' and extractions' own waits (AppiumInteractions / AppiumExtractions) run the check, not only
         // steps.waitForState: without it a prompt that covers the screen after the window made the step time out
         const run: Array<[string, (s: Steps) => Promise<unknown>]> = [
@@ -117,6 +117,7 @@ test.describe('whenItAppears on a device', () => {
             ['fill', (s) => s.fill('search', 'HomeScreen', 'pizza')],
             ['check', (s) => s.check('search', 'HomeScreen')],
             ['getText', (s) => s.getText('search', 'HomeScreen')],
+            ['on(…).click', (s) => s.on('search', 'HomeScreen').click()],
         ];
         for (const [name, step] of run) {
             const { steps, calls, t0 } = app({ promptAtMs: 0, timeout: 6_000 });
@@ -133,6 +134,61 @@ test.describe('whenItAppears on a device', () => {
         await steps.stopWatching('notNow', 'HomeScreen');
         await expect(steps.fill('search', 'HomeScreen', 'pizza')).rejects.toThrow(/not visible/);
         expect(calls.some((c) => c[1] === 'prompt')).toBe(false);
+    });
+
+    test('a handler still running when its step times out ends before the next step sends a command', async () => {
+        // the verification's poll runs the handler inside a probe; the poll gives up at its timeout while the
+        // handler goes on. The next step must not interleave its commands with the handler's.
+        const calls: Call[] = [];
+        const events: string[] = [];
+        let promptGone = false;
+        const prompt = mockElement({ selector: '~notNow', visible: () => !promptGone }, calls);
+        const target = mockElement({ selector: '~search', visible: () => promptGone }, calls);
+        const other = mockElement({ selector: '~other', visible: true }, calls);
+        (other as unknown as Record<string, unknown>).click = async () => { events.push('next step tap'); return other; };
+        const repo = {
+            get: async (name: string) => (name === 'notNow' ? prompt : name === 'other' ? other : target) as Element,
+            getAll: async () => target, getRandom: async () => target, getByText: async () => target, getByIndex: async () => target,
+            getVisible: async () => target, getSelector: () => '~selector', getElementMeta: () => ({}),
+        } as unknown as ElementRepository;
+        const steps = new Steps(new AppiumFactory(mockDriver({ capabilities: CAPS }).driver, 'android', { timeout: 1_000 }), repo);
+        await steps.whenItAppears('notNow', 'HomeScreen', async () => {
+            events.push('handler start');
+            await new Promise((r) => setTimeout(r, 2_000));
+            promptGone = true;
+            events.push('handler end');
+        });
+        await expect(steps.verifyPresence('search', 'HomeScreen', { timeout: 800 } as never)).rejects.toThrow();
+        events.push('step failed');
+        await steps.click('other', 'HomeScreen');
+        expect(events).toEqual(['handler start', 'step failed', 'handler end', 'next step tap']);
+    });
+
+    test('steps running at the same time run a handler once, and its own steps are not held up by the others', async () => {
+        const { steps, calls } = app({ promptAtMs: 0 });
+        let runs = 0;
+        await steps.whenItAppears('notNow', 'HomeScreen', async () => {
+            runs += 1;
+            await new Promise((r) => setTimeout(r, 150));
+            await steps.click('notNow', 'HomeScreen');
+        });
+        await Promise.all([
+            steps.click('search', 'HomeScreen'),
+            steps.verifyPresence('search', 'HomeScreen'),
+            steps.getText('search', 'HomeScreen'),
+        ]);
+        expect(runs).toBe(1);
+        expect(calls.filter((c) => c[0] === 'click' && c[1] === 'prompt')).toHaveLength(1);
+    });
+
+    test('a screen whose times are used up is no longer checked by any wait', async () => {
+        const { steps, state } = app({ promptAtMs: 0, timeout: 1_200 });
+        await steps.whenItAppears('notNow', 'HomeScreen', async () => { state.promptGone = true; }, { times: 1, watchMs: 0 });
+        await steps.click('search', 'HomeScreen'); // handled once while it waits
+        state.promptGone = false; // the screen comes back
+        state.lookups.length = 0;
+        await expect(steps.click('search', 'HomeScreen')).rejects.toThrow(/not visible/);
+        expect(state.lookups, 'no check of the used-up screen').toEqual(['search']);
     });
 
     test('bad options are refused', async () => {
