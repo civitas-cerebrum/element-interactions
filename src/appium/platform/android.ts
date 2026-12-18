@@ -23,7 +23,7 @@ const PERMISSION_ACTION: Record<PermissionState, 'grant' | 'revoke'> = {
     reset: 'revoke',
 };
 
-/** Android (UiAutomator2 driver). Every command is a W3C or `mobile:` command of Appium 3. */
+/** Android (UiAutomator2 driver). Every command is a W3C or `mobile:` command that Appium 3 and Appium 4 both serve. */
 export const androidStrategy: PlatformStrategy = Object.freeze({
     platform: 'android',
     implemented: true,
