@@ -75,6 +75,11 @@ export class AppiumInteractions implements IInteractions {
         this.utils = new Utils(timeout);
     }
 
+    /** See {@link IInteractions.setInterruptCheck}: the waits of these actions check the screens `Steps.whenItAppears` registered. */
+    setInterruptCheck(check: (() => Promise<boolean>) | undefined): void {
+        this.utils.setInterruptCheck(check);
+    }
+
     /**
      * Taps the element once it is visible.
      * - `ifPresent`: taps only when the element is displayed now; resolves `false` otherwise.
@@ -112,9 +117,12 @@ export class AppiumInteractions implements IInteractions {
         return await this.click(element, { ifPresent: true, timeout: options?.timeout }) as boolean;
     }
 
+    // A device command does not wait for its element (the driver's implicit wait is 0) and a device lookup returns
+    // at once, so each action waits here, up to the timeout and only as long as the element takes to appear.
     async fill(element: Element, text: string): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
-        await element.fill(text, { timeout: this.timeout });
+        const deadline = Date.now() + this.timeout;
+        await this.utils.waitForState(element, 'visible', this.timeout);
+        await element.fill(text, { timeout: remainingUntil(deadline) });
     }
 
     async scrollIntoView(element: Element): Promise<void> {
@@ -176,28 +184,33 @@ export class AppiumInteractions implements IInteractions {
     }
 
     async typeSequentially(element: Element, text: string, delay?: number): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
-        await element.pressSequentially(text, delay, { timeout: this.timeout });
+        const deadline = Date.now() + this.timeout;
+        await this.utils.waitForState(element, 'visible', this.timeout);
+        await element.pressSequentially(text, delay, { timeout: remainingUntil(deadline) });
     }
 
     async doubleClick(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
-        await element.doubleClick({ timeout: this.timeout });
+        const deadline = Date.now() + this.timeout;
+        await this.utils.waitForState(element, 'visible', this.timeout);
+        await element.doubleClick({ timeout: remainingUntil(deadline) });
     }
 
     async check(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
-        await element.check({ timeout: this.timeout });
+        const deadline = Date.now() + this.timeout;
+        await this.utils.waitForState(element, 'visible', this.timeout);
+        await element.check({ timeout: remainingUntil(deadline) });
     }
 
     async uncheck(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
-        await element.uncheck({ timeout: this.timeout });
+        const deadline = Date.now() + this.timeout;
+        await this.utils.waitForState(element, 'visible', this.timeout);
+        await element.uncheck({ timeout: remainingUntil(deadline) });
     }
 
     async clearInput(element: Element): Promise<void> {
-        await this.utils.softProbe(element, 'visible');
-        await element.clear({ timeout: this.timeout });
+        const deadline = Date.now() + this.timeout;
+        await this.utils.waitForState(element, 'visible', this.timeout);
+        await element.clear({ timeout: remainingUntil(deadline) });
     }
 
     /**

@@ -64,7 +64,7 @@ const SHARED = [
     'verifyPresence', 'verifyAllPresent', 'isPresent', 'isVisible', 'verifyAbsence', 'verifyText', 'verifyCount',
     'verifyTextContains', 'verifyState', 'verifyAttribute', 'verifyInputValue', 'expect', 'verifyOrder', 'verifyListOrder',
     'clickListedElement', 'verifyListedElement', 'getListedElementData',
-    'waitForState', 'waitAndClick', 'clickNth', 'fillForm', 'screenshot',
+    'waitForState', 'waitAndClick', 'whenItAppears', 'stopWatching', 'clickNth', 'fillForm', 'screenshot',
 ] as const;
 
 const WEB_ONLY = [
@@ -112,6 +112,7 @@ const NOT_STEPS = [
     'actionWithStrategy', 'requireListMatch', 'verifyStorage', 'resolveVisualMaskLocators', 'getApiClient',
     'resolveApiArgs', 'resolveApiArgsWithBody', 'getDbClient', 'resolveSqlArgs', 'bindBuilder',
     'requirePlatform', 'requireDeviceStep', 'stepAppId', 'deviceVerifyOptions',
+    'setInterruptCheck', 'watchedRepo', 'beforeLookup', 'checkInterrupts', 'runInterruptChecks', 'actionFamily',
 ];
 
 // ─── ElementAction (steps.on) and matcher-tree classification ────────────────

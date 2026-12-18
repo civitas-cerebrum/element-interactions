@@ -31,12 +31,17 @@ export class AppiumExtractions implements IExtractions {
         this.utils = new Utils(timeout);
     }
 
+    /** See {@link IExtractions.setInterruptCheck}: the waits of these extractions check the screens `Steps.whenItAppears` registered. */
+    setInterruptCheck(check: (() => Promise<boolean>) | undefined): void {
+        this.utils.setInterruptCheck(check);
+    }
+
     private get strategy(): PlatformStrategy {
         return strategyFor(this.platform);
     }
 
     async getText(target: Element): Promise<string | null> {
-        await this.utils.softProbe(target, 'attached');
+        await this.utils.waitForState(target, 'attached');
         return (await target.textContent()) ?? '';
     }
 
@@ -117,7 +122,7 @@ export class AppiumExtractions implements IExtractions {
     }
 
     async getAttribute(target: Element, attributeName: string): Promise<string | null> {
-        await this.utils.softProbe(target, 'attached');
+        await this.utils.waitForState(target, 'attached');
         return target.getAttribute(attributeName);
     }
 
@@ -127,7 +132,7 @@ export class AppiumExtractions implements IExtractions {
     }
 
     async getInputValue(target: Element): Promise<string> {
-        await this.utils.softProbe(target, 'attached');
+        await this.utils.waitForState(target, 'attached');
         return target.inputValue();
     }
 

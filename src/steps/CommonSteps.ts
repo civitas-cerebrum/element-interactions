@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isNoMatchAnswer, resolveConfirmed } from '../utils/visibility';
 import { Page, Response, Locator } from '@playwright/test';
 import { ElementRepository, Element, WebElement, ElementResolutionOptions, SelectionStrategy } from '@civitas-cerebrum/element-repository';
@@ -16,6 +17,7 @@ import type { IGestures, LongPressOptions, PinchOptions, ScreenSwipeOptions, Scr
 import type { DeviceVerifyOptions, HideKeyboardOptions, IDevice, Orientation, PermissionState } from '../interfaces/IDevice';
 import { PlatformNotSupportedError, isFatalDriverError } from '@civitas-cerebrum/element-repository';
 import { actionFamilyOf, assertFactoryFamily, requireDevicePlatform, requireWebPlatform } from './platformGuard';
+import type { ElementActionFamily } from './platformGuard';
 import { EmailClient, EmailClientConfig, EmailSendOptions, EmailReceiveOptions, ReceivedEmail, EmailMarkOptions, EmailMarkAction, EmailFilter } from '@civitas-cerebrum/email-client';
 import { WasapiClient, ApiResponse } from '@civitas-cerebrum/wasapi';
 import { ApiTranscriptRecorder, evaluateField, responseBody } from '../api/ApiTranscript';
@@ -135,6 +137,29 @@ function guardResolutionTarget(view: ElementRepository): void {
     }
 }
 
+/** Options of {@link Steps.whenItAppears}. */
+export interface WhenItAppearsOptions {
+    /** How many times the handler may run; unlimited when left out. */
+    times?: number;
+    /**
+     * Device platforms: for how long after this call the screen is also checked right before every step (one quick
+     * read per step), for a screen that can arrive after the one a step acts on is already showing (a prompt a few
+     * seconds after launch). Default 10 000 ms. While a step waits for its element, the screen is checked whatever
+     * this is. Calling `whenItAppears` again for the same element starts the window again (after a relaunch).
+     * The web ignores it: Playwright checks before every action at no cost.
+     */
+    watchMs?: number;
+}
+
+/** A screen registered with {@link Steps.whenItAppears} on a device platform. */
+interface DeviceInterrupt {
+    elementName: string;
+    pageName: string;
+    handler: () => Promise<unknown>;
+    remaining: number;
+    watchUntil: number;
+}
+
 /** Options for `new Steps(...)`, in both constructor forms. */
 export interface StepsOptions {
     emailCredentials?: EmailClientConfig;
@@ -249,6 +274,29 @@ export class Steps {
     /** Session-aware browser requests (Playwright family only). */
     private request: BrowserRequest | undefined;
     private utils: IUtils;
+    /** The screens {@link whenItAppears} registered on a device platform. */
+    private interrupts: DeviceInterrupt[] = [];
+    /**
+     * Set inside a {@link whenItAppears} handler (async context, not a flag): the handler's own steps do not check
+     * the screens again, while any other step running at the same time still waits for the handler (below).
+     */
+    private readonly inInterruptHandler = new AsyncLocalStorage<true>();
+    /**
+     * The check (and the handler it started) running now. One runs at a time. A step that timed out while its poll
+     * ran a handler goes on with the handler still running; the next step's lookup waits for it to end first, so
+     * the handler's commands never interleave with the next step's.
+     */
+    private interruptRun: Promise<boolean> | undefined;
+    /** The check handed to every wait while a screen is registered (device platforms); see {@link setInterruptCheck}. */
+    private interruptCheck: (() => Promise<boolean>) | undefined;
+    /** The repository as given; on a device {@link repo} wraps it so every lookup checks the registered screens. */
+    private rawRepo!: ElementRepository;
+    /** The last lookup and when: a repeat of it soon after is a poll (a verification waiting). */
+    private lastLookup: { key: string; at: number } | undefined;
+    /** When a polling lookup last checked the registered screens: at most once a second. */
+    private lastPollCheck = 0;
+    /** The web locators {@link whenItAppears} registered, for {@link stopWatching}. */
+    private webInterrupts = new Map<string, Locator>();
     private email: EmailClient | null;
     private apiClients: Map<string, WasapiClient>;
     /**
@@ -341,6 +389,8 @@ export class Steps {
             interceptionRetry: this.interceptionRetry,
             dbConnectTimeoutMs: options?.dbConnectTimeoutMs,
         };
+        this.rawRepo = this.repo;
+        if (this.platform !== 'web') this.repo = this.watchedRepo(this.repo);
         this.interact = this.factory.createInteractions();
         this.navigate = this.factory.createNavigation();
         this.extract = this.factory.createExtractions();
@@ -512,7 +562,7 @@ export class Steps {
      * ```
      */
     on(elementName: string, pageName: string): ElementAction {
-        return new ElementAction(this.repo, elementName, pageName, actionFamilyOf(this.factory), this.timeout);
+        return new ElementAction(this.repo, elementName, pageName, this.actionFamily(), this.timeout);
     }
 
     // ==========================================
@@ -2544,7 +2594,7 @@ export class Steps {
      *   .throws('price must be above $10');
      */
     expect(elementName: string, pageName: string): ExpectBuilder {
-        const action = new ElementAction(this.repo, elementName, pageName, actionFamilyOf(this.factory), this.timeout);
+        const action = new ElementAction(this.repo, elementName, pageName, this.actionFamily(), this.timeout);
         log.verify('Building matcher tree for "%s" in "%s"', elementName, pageName);
         return new ExpectBuilder(action.buildExpectContext());
     }
@@ -2690,7 +2740,9 @@ export class Steps {
         const element = await this.getElement(elementName, pageName, options);
         const timeout = options?.timeout ?? this.timeout;
         try {
-            await element.waitFor({ state, timeout });
+            // on a device with screens registered (whenItAppears), the wait checks them while the element is not there
+            if (this.platform !== 'web' && this.interrupts.length) await this.utils.waitForState(element, state, timeout);
+            else await element.waitFor({ state, timeout });
             return true;
         } catch (error) {
             if (options?.optional) {
@@ -2700,6 +2752,181 @@ export class Steps {
             const causeMsg = error instanceof Error ? error.message : String(error);
             throw new Error(`waitForState: '${pageName}.${elementName}' did not reach state '${state}' within ${timeout}ms. ${causeMsg}`);
         }
+    }
+
+    /**
+     * Handles a screen that may or may not appear (a prompt, a sheet, a screen an app opens on some launches) when it
+     * appears, instead of waiting for it. Register it once, before the steps it may interrupt; the test then goes on
+     * at full speed, and no step waits out a timeout for a screen that never comes.
+     *
+     * - **Web:** Playwright's `page.addLocatorHandler`: before each action, if the element is visible, the handler
+     *   runs first (it must make the element go away).
+     * - **Android / iOS:** a WebDriver session takes one command at a time, so nothing watches in the background.
+     *   The element is checked (one quick read) right before every step for `watchMs` after this call, and while any
+     *   step waits for its element, every second or so. When it is visible the handler runs, then the step goes on.
+     *   A step's own element that is already there costs nothing extra outside the `watchMs` window.
+     *
+     * The handler's own steps never trigger a handler. A screen that arrives in the middle of a step (after its
+     * check, before its tap) is not caught by that step; the next step's check or wait catches it.
+     *
+     * @param elementName - An element of the screen, as defined under the given page (e.g. its dismiss button).
+     * @param pageName - The page name as defined in `page-repository.json`.
+     * @param handler - Puts the screen away, typically with steps (`() => steps.click('notNow', 'HomeScreen')`).
+     * @param options - `times` (how often it may run), `watchMs` (devices: the before-step window, default 10 s).
+     *
+     * @example
+     * ```ts
+     * await steps.whenItAppears('voucherPromptNotNow', 'HomeScreen', () => steps.click('voucherPromptNotNow', 'HomeScreen'));
+     * await steps.whenItAppears('backToOrdersButton', 'OrderTrackingScreen', () => steps.pressBack());
+     * await steps.click('searchField', 'HomeScreen'); // no 8 s waits for either screen
+     * ```
+     */
+    async whenItAppears(elementName: string, pageName: string, handler: () => Promise<unknown>, options?: WhenItAppearsOptions): Promise<void> {
+        const times = options?.times ?? Infinity;
+        if (!(times > 0)) throw new Error(`whenItAppears: times must be a positive number, got ${options?.times}`);
+        const watchMs = options?.watchMs ?? 10_000;
+        if (!(watchMs >= 0)) throw new Error(`whenItAppears: watchMs must be zero or more, got ${options?.watchMs}`);
+        log.wait('Handling "%s" in "%s" whenever it appears', elementName, pageName);
+        if (this.platform === 'web') {
+            const page = this.webPage('whenItAppears');
+            const el = await this.getElement(elementName, pageName);
+            requireWebElement('Steps.whenItAppears', el);
+            const key = `${pageName}.${elementName}`;
+            const previous = this.webInterrupts.get(key);
+            if (previous) await page.removeLocatorHandler(previous);
+            await page.addLocatorHandler(el.locator, async () => { await handler(); }, Number.isFinite(times) ? { times } : undefined);
+            this.webInterrupts.set(key, el.locator);
+            return;
+        }
+        this.interrupts = this.interrupts.filter((i) => !(i.elementName === elementName && i.pageName === pageName));
+        this.interrupts.push({ elementName, pageName, handler, remaining: times, watchUntil: Date.now() + watchMs });
+        this.setInterruptCheck(() => this.checkInterrupts(false));
+    }
+
+    /**
+     * Device platforms: hands the check to every wait a step can run: `waitForState` here, and the element waits
+     * inside the family's actions (`click`, `fill`, `check`, …) and extractions (`getText`, …), which each hold
+     * their own `Utils`.
+     */
+    private setInterruptCheck(check: (() => Promise<boolean>) | undefined): void {
+        this.interruptCheck = check;
+        this.utils.setInterruptCheck?.(check);
+        this.interact.setInterruptCheck?.(check);
+        this.extract.setInterruptCheck?.(check);
+    }
+
+    /**
+     * The family a `steps.on(...)` chain or a matcher tree acts through. It is built per chain, so the check
+     * {@link whenItAppears} registered is handed to its actions and extractions too.
+     */
+    private actionFamily(): ElementActionFamily {
+        const family = actionFamilyOf(this.factory);
+        if (this.interruptCheck) {
+            family.interact.setInterruptCheck?.(this.interruptCheck);
+            family.extract.setInterruptCheck?.(this.interruptCheck);
+        }
+        return family;
+    }
+
+    /** Stops handling a screen registered with {@link whenItAppears}. */
+    async stopWatching(elementName: string, pageName: string): Promise<void> {
+        if (this.platform === 'web') {
+            const key = `${pageName}.${elementName}`;
+            const locator = this.webInterrupts.get(key);
+            if (locator) await this.webPage('stopWatching').removeLocatorHandler(locator);
+            this.webInterrupts.delete(key);
+            return;
+        }
+        this.interrupts = this.interrupts.filter((i) => !(i.elementName === elementName && i.pageName === pageName));
+        if (!this.interrupts.length) this.setInterruptCheck(undefined);
+    }
+
+    /**
+     * Device platforms: the repository every step, chain and verification resolves through, wrapped so that a lookup
+     * first checks the screens {@link whenItAppears} registered (nothing when none is registered). A step's first
+     * lookup checks the ones in their `watchMs` window; a repeat of the same lookup soon after is a verification or
+     * a wait polling for an element that is not there yet, and checks all of them, at most once a second.
+     */
+    private watchedRepo(repo: ElementRepository): ElementRepository {
+        const lookups = new Set(['get', 'getAll', 'getRandom', 'getByText', 'getByIndex', 'getVisible']);
+        return new Proxy(repo, {
+            get: (target, prop) => {
+                const value = Reflect.get(target, prop, target) as unknown;
+                if (typeof value !== 'function') return value;
+                const bound = (value as (...a: unknown[]) => unknown).bind(target);
+                if (typeof prop !== 'string' || !lookups.has(prop)) return bound;
+                return async (...args: unknown[]) => {
+                    if (!this.inInterruptHandler.getStore()) {
+                        // a handler a timed-out step left running ends before this step goes on
+                        if (this.interruptRun) await this.interruptRun.catch(() => undefined);
+                        if (this.interrupts.length) await this.beforeLookup(`${String(args[1])}.${String(args[0])}`);
+                    }
+                    return await bound(...args);
+                };
+            },
+        });
+    }
+
+    /** See {@link watchedRepo}. */
+    private async beforeLookup(key: string): Promise<void> {
+        const now = Date.now();
+        const polling = this.lastLookup?.key === key && now - this.lastLookup.at < 1_500;
+        this.lastLookup = { key, at: now };
+        if (!polling) { await this.checkInterrupts(true); return; }
+        if (now - this.lastPollCheck < 1_000) return;
+        this.lastPollCheck = now;
+        await this.checkInterrupts(false);
+    }
+
+    /**
+     * Device platforms: checks the screens {@link whenItAppears} registered and runs the handler of the first one
+     * visible. Before a step (`beforeStep`) only the ones still in their `watchMs` window; during a wait all of them.
+     * A lookup error is "not visible", except a fatal driver error (a dead session), which is thrown.
+     * @returns `true` when a handler ran.
+     */
+    private async checkInterrupts(beforeStep: boolean): Promise<boolean> {
+        if (this.inInterruptHandler.getStore()) return false;
+        // one check at a time (steps can run concurrently, e.g. verifyAllPresent): wait for the one running
+        while (this.interruptRun) await this.interruptRun.catch(() => undefined);
+        const now = Date.now();
+        const due = this.interrupts.filter((i) => i.remaining > 0 && (!beforeStep || now < i.watchUntil));
+        if (!due.length) return false;
+        const run = this.runInterruptChecks(due, beforeStep);
+        this.interruptRun = run;
+        try {
+            return await run;
+        } finally {
+            if (this.interruptRun === run) this.interruptRun = undefined;
+        }
+    }
+
+    /** See {@link checkInterrupts}: the reads, and the handler of the first screen visible. */
+    private async runInterruptChecks(due: DeviceInterrupt[], beforeStep: boolean): Promise<boolean> {
+        for (const i of due) {
+            let shown = false;
+            const started = Date.now();
+            try {
+                // every match, then the first one's visibility: a list lookup answers at once when nothing matches,
+                // where a single-element read on a device first waits for the element to exist (WebdriverIO's
+                // waitforTimeout, 3 s by default: measured 2 to 5 s per check on a live Android run)
+                const matches = await (await this.rawRepo.get(i.elementName, i.pageName)).all();
+                shown = matches.length > 0 && await matches[0].isVisible();
+            } catch (err) {
+                if (isFatalDriverError(err)) throw err;
+            }
+            log.wait('Checked "%s" in "%s" (whenItAppears, %s): %s in %dms', i.elementName, i.pageName, beforeStep ? 'before a step' : 'while waiting', shown ? 'visible' : 'not visible', Date.now() - started);
+            if (!shown) continue;
+            log.interact('"%s" in "%s" appeared: running its whenItAppears handler', i.elementName, i.pageName);
+            i.remaining -= 1;
+            if (i.remaining <= 0) {
+                // used up: no wait checks it again
+                this.interrupts = this.interrupts.filter((x) => x !== i);
+                if (!this.interrupts.length) this.setInterruptCheck(undefined);
+            }
+            await this.inInterruptHandler.run(true, () => i.handler());
+            return true;
+        }
+        return false;
     }
 
     /**

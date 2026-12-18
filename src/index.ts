@@ -61,7 +61,7 @@ export { ElementType, WebElement, PlatformElement, ElementChain, isWeb, isPlatfo
 
 // Test Steps Facade
 export { Steps } from './steps/CommonSteps';
-export type { StepsOptions, ApiCallOptions } from './steps/CommonSteps';
+export type { StepsOptions, ApiCallOptions, WhenItAppearsOptions } from './steps/CommonSteps';
 
 // API transcript (achilles/api-transcript@1): recorder, redaction, and the teardown attach
 export { ApiTranscriptRecorder, attachApiTranscript, transcriptEnabled, evaluateField, inferLinks, isDistinctive, isProtocolHeaderPath, PROTOCOL_HEADERS, API_TRANSCRIPT_SCHEMA } from './api/ApiTranscript';

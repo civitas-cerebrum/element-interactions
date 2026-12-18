@@ -6,9 +6,9 @@
  */
 export const DEVICE_METHODS = {
     interactions: ['click', 'clickIfPresent', 'fill', 'scrollIntoView', 'dragAndDrop', 'getByText', 'typeSequentially',
-        'doubleClick', 'check', 'uncheck', 'clearInput', 'getListedElement', 'tap'],
+        'doubleClick', 'check', 'uncheck', 'clearInput', 'getListedElement', 'tap', 'setInterruptCheck'],
     extractions: ['getText', 'readText', 'getAllValues', 'captureSnapshot', 'getAttribute', 'getAllTexts', 'getInputValue',
-        'getCount', 'getBoundingBox', 'screenshot'],
+        'getCount', 'getBoundingBox', 'screenshot', 'setInterruptCheck'],
     navigation: [] as string[],
     verifications: ['text', 'textContains', 'textMatches', 'textStartsWith', 'textEndsWith', 'presence', 'absence', 'state',
         'attribute', 'attributeContains', 'attributeMatches', 'hasAttribute', 'inputValue', 'inputValueContains',
