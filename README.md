@@ -705,7 +705,7 @@ Shared steps keep their names and `(elementName, pageName, ...)` argument order 
 | Kind | Steps | `web` | `android` / `ios` |
 |---|---|---|---|
 | **Shared** | `on`, `click`, `clickRandom`, `clickIfPresent`, `doubleClick`, `check`, `uncheck`, `scrollIntoView`, `fill`, `typeSequentially`, `clearInput`, `dragAndDrop`, `dragAndDropListedElement`, `getText`, `getAttribute`, `getCount`, `getInputValue`, `getBoundingBox`, `getAll`, `verifyPresence`, `verifyAllPresent`, `isPresent`, `isVisible`, `verifyAbsence`, `verifyText`, `verifyTextContains`, `verifyCount`, `verifyState`, `verifyAttribute`, `verifyInputValue`, `expect`, `verifyOrder`, `verifyListOrder`, `clickListedElement`, `verifyListedElement`, `getListedElementData`, `waitForState`, `waitAndClick`, `whenItAppears`, `stopWatching`, `clickNth`, `fillForm`, `screenshot` | ✅ | ✅ (notes below) |
-| **Non-UI** | `pace`, `repeat`, `retryUntil`, `apiGet` … `verifyApiHeader`, `sql*` / `verifySql*`, `closeDbConnections`, `sendEmail` / `receiveEmail` / `receiveAllEmails` / `cleanEmails` / `markEmail`, `verifyRequestStatus` / `verifyRequestHeader` / `verifyRequestOk` | ✅ | ✅ |
+| **Non-UI** | `pace`, `repeat`, `retryUntil`, `apiGet` … `verifyApiHeader`, `verifyApiField`, `sql*` / `verifySql*`, `closeDbConnections`, `sendEmail` / `receiveEmail` / `receiveAllEmails` / `cleanEmails` / `markEmail`, `verifyRequestStatus` / `verifyRequestHeader` / `verifyRequestOk` | ✅ | ✅ |
 | **Web-only** | URL, history and tabs (`navigateTo`, `getUrl`, `getCurrentPath`, `waitForUrl`, `refresh`, `backOrForward`, `setViewport`, `switchToNewTab`, `forPage`, `closeTab`, `getTabCount`, `verifyTabCount`, `verifyUrlContains`); pointer, keyboard and form controls (`rightClick`, `hover`, `uploadFile`, `dropFiles`, `selectDropdown`, `selectMultiple`, `setSliderValue`, `pressKey`, `pressKeys`, `dispatchEvent`); HTML, CSS, page text, window and scripts (`getHtml`, `getPageHtml`, `getPageText`, `getCssProperty`, `getWindowProperty`, `setWindowProperty`, `evaluateScript`, `verifyImages`, `verifyHtml*`, `verifyPageHtml*`, `verifyCssProperty`, `verifyWindowProperty`, `verifyPageContainsText`, `verifyPageNotContainsText`, `verifyPageTitle`); storage (`*LocalStorage*`, `*SessionStorage*`); browser-session requests and network (`requestGet` … `requestHead`, `waitForNetworkIdle`, `waitForLoadState`, `waitForResponse`, `expectNoRequest`); `verifyVisualMatch` | ✅ | ❌ `PlatformNotSupportedError` |
 | **Element gestures** | `swipe`, `scrollUntilFound`, `longPress` | ✅ `swipe` / `longPress`: mouse gestures (the element primitive); `scrollUntilFound`: scrolls the element into view | ✅ |
 | | `pinch`, `zoom` | ❌ `PlatformNotSupportedError`, before the element is resolved | ✅ |
@@ -1079,6 +1079,24 @@ await steps.verifyRequestStatus(res, 307);
 await steps.verifyRequestHeader(res, 'location', /\/login/);
 expect(await res.text()).toContain('Sign in');
 ```
+
+### 🔌 API steps (wasapi) and the API transcript
+
+`apiGet` / `apiPost` / `apiPut` / `apiPatch` / `apiDelete` / `apiHead` call a backend through the `WasapiClient` built from `apiBaseUrl` (or a named entry of `apiProviders`, given as the first argument). The options object of `apiGet` … `apiPatch` takes `actor?: string`: a label for the API transcript (who made the call), never sent.
+
+* **`verifyApiStatus(res, code)`**, **`verifyApiHeader(res, name, value?)`** — as before; failure messages are now redacted (see below) and bodies in them capped at 2 KB.
+* **`verifyApiField(res, path, expected)`** — deep equality of one field of the response body. `path` is dot notation with numeric indices (`items.0.id`); `*` means every element must match (`items.*.employeeId`), and a failure names the first offending element (`items.1.employeeId`). Prefer it to a raw `expect(res.body.x)`: the check is recorded on the call.
+
+```ts
+const login = await steps.apiPost<{ token: string }>('/auth/token', { username: 'sam.k', password: process.env.SAM_PASSWORD }, { actor: 'Employee' });
+await steps.verifyApiStatus(login, 200);
+const mine = await steps.apiGet('/employees/me/payslips', { headers: { Authorization: `Bearer ${login.body!.token}` }, actor: 'Employee' });
+await steps.verifyApiField(mine, 'items.*.employeeId', 3307);
+```
+
+**The API transcript.** At teardown the `steps` fixture attaches `api-transcript` (application/json, format `achilles/api-transcript@1`) to every test that made at least one `api*` call, and writes it to `api-transcript.json` in the test's output directory: each call's request and response, the `verifyApi*` checks made on it (passed or failed), its `actor`, and the values one call carried from an earlier response (inferred: a value of 8+ characters, not a number or boolean, found in exactly one earlier response). Achilles' `achilles-flow` renders it as a flow page, a Mermaid sequence and a captioned video. Turn it off with `baseFixture(test, repo, { apiTranscript: false })` or `E2E_API_TRANSCRIPT=0`. It needs `@civitas-cerebrum/wasapi` with the exchange hook (`onExchange`, `getCallId`); with an older wasapi nothing is recorded.
+
+**Redaction** (the transcript and the `verifyApi*` failure messages): the values of the headers `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token` and any header named like `token|secret|session|api-key`; body and query keys named like `password|passwd|secret|token|api-key|client-secret|credential`; JWT-shaped strings anywhere; and the values of env vars listed in `E2E_SECRET_ENV` (comma list) or named like `PASSWORD|SECRET|TOKEN|API_KEY` (6+ characters), anywhere. A masked value shows `••••` and its last four characters (`••••` alone under 8 characters); `Bearer ` is kept. `redaction.count` says how many values were masked. Response bodies over 64 KB keep their first 64 KB as text (`truncated: true`).
 
 ### 🔍 Visibility — Probe + Gate
 
