@@ -17,7 +17,8 @@
     "prepublishOnly": "npm run check:publishable && npm run build",
     "test:quiet": "TESTER_DEBUG=false npx playwright test",
     "test:coverage": "npx test-coverage",
-    "test:with-coverage": "npx playwright test --grep-invert 'Email Integration Tests' && npx test-coverage --format github-plain"
+    "test:with-coverage": "npx playwright test --grep-invert 'Email Integration Tests' && npx test-coverage --format github-plain",
+    "test:hooks": "node --test .claude/hooks/release-guard.test.mjs"
   },
   "files": [
     "dist"
