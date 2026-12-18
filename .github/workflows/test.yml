@@ -46,6 +46,9 @@ jobs:
           docker compose -f docker-compose.sql.yml up -d --wait
           docker compose -f docker-compose.inventory.yml up -d --wait
 
+      - name: 🛡️  Run release guard tests
+        run: node --test .claude/hooks/release-guard.test.mjs
+
       # No `--update-snapshots` here. Regenerating baselines as part of the run
       # makes every snapshot assertion unfailable in CI, which is the opposite
       # of what a gate is for. The visual-regression specs are skipped until a

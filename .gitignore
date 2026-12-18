@@ -6,7 +6,9 @@
 /playwright-report
 /.playwright-mcp
 /.playwright-cli
-/.claude
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
 
 # Hook runtime state — recreated by harness hooks on each run, never source.
 tests/e2e/docs/.in-flight-composers.json
