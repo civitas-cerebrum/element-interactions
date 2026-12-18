@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **API transcript.** Every `steps.api*` call is recorded per test with the
+  checks made on it, and the `steps` fixture attaches it at teardown as
+  `api-transcript` (application/json, format `achilles/api-transcript@1`), also
+  written to `api-transcript.json` in the test's output directory, when the test
+  made at least one API call. Values carried from an earlier response into a
+  later request are linked (`kind: "inferred"`: 8+ characters, not numeric or a
+  literal, found in exactly one earlier response). Achilles' `achilles-flow`
+  renders it. Off with the fixture option `apiTranscript: false` or
+  `E2E_API_TRANSCRIPT=0`.
+- **`steps.verifyApiField(response, path, expected)`**: deep equality of one
+  body field; `*` checks every element (`items.*.employeeId`) and a failure
+  names the first offending one (`items.1.employeeId`).
+- **`actor`** in the options of `apiGet` / `apiPost` / `apiPut` / `apiPatch` /
+  `apiDelete`: labels the call in the transcript, never sent.
+
+### Changed
+
+- **`verifyApiStatus` and `verifyApiHeader` failure messages are redacted**
+  (secret headers, secret body keys, JWTs, secret env values; see the README
+  §"API steps (wasapi) and the API transcript") and bodies in them are capped
+  at 2 KB. Both record their check on the call before throwing.
+
+### Requires
+
+- **A wasapi release with the exchange hook** (`WasapiClient.onExchange`,
+  `getCallId`) before this ships: the dependency range moves from `^0.0.5` to
+  that release. With wasapi 0.0.5 the steps work as before and no transcript is
+  recorded (detected at run time).
+
 ## 0.4.0 — 2026-11-23
 
 Platform testing: the same `Steps` API on native Android and iOS apps through

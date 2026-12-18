@@ -152,6 +152,29 @@ test.describe('TC_API_001: HTTP API Steps — BookHive integration', () => {
         await expect(steps.verifyApiStatus(res, 200)).rejects.toThrow(/404/);
     });
 
+    test('verifyApiStatus — a real JWT in the body never reaches the failure message, nor a long body past 2 KB', async ({ steps }) => {
+        const login = await steps.apiPost<{ token: string }>('/api/auth/login', {
+            email: 'testuser1@bookhive.test',
+            password: 'Test1234!',
+        });
+        const token = login.body!.token;
+        expect(token).toMatch(/^eyJ/);
+        const err = await steps.verifyApiStatus(login, 201).then(() => null, e => e as Error);
+        expect(err?.message).toMatch(/Expected API status 201 but got 200/);
+        expect(err?.message).not.toContain(token);
+        expect(err?.message).toContain(`••••${token.slice(-4)}`);
+        const books = await steps.apiGet<unknown>('/api/books', { query: { size: '50' } });
+        const long = await steps.verifyApiStatus(books, 299).then(() => null, e => e as Error);
+        expect(books.rawBody.length).toBeGreaterThan(2048);
+        expect(long!.message.length).toBeLessThan(2048 + 200);
+    });
+
+    test('verifyApiField — checks a body field of a real response', async ({ steps }) => {
+        const res = await steps.apiGet<unknown>('/api/books', { query: { size: '3' } });
+        await steps.verifyApiField(res, 'content.*.id', 'not-an-id').then(() => { throw new Error('should fail'); }, e => expect(String(e)).toMatch(/content\.0\.id/));
+        await steps.verifyApiField(res, 'size', 3);
+    });
+
     test('verifyApiHeader — presence only (case-insensitive name)', async ({ steps }) => {
         const res = await steps.apiGet<unknown>('/api/books');
         await steps.verifyApiHeader(res, 'content-type');
