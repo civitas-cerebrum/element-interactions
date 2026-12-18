@@ -1,6 +1,6 @@
 {
   "name": "@civitas-cerebrum/element-interactions",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A robust, readable interaction and assertion Facade for web tests with Playwright and native Android and iOS app tests with Appium and WebdriverIO. Abstract away boilerplate into semantic, English-like methods, making your test automation framework cleaner, easier to maintain, and accessible to non-developers.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -17,7 +17,8 @@
     "prepublishOnly": "npm run check:publishable && npm run build",
     "test:quiet": "TESTER_DEBUG=false npx playwright test",
     "test:coverage": "npx test-coverage",
-    "test:with-coverage": "npx playwright test --grep-invert 'Email Integration Tests' && npx test-coverage --format github-plain"
+    "test:with-coverage": "npx playwright test --grep-invert 'Email Integration Tests' && npx test-coverage --format github-plain",
+    "test:hooks": "node --test .claude/hooks/release-guard.test.mjs"
   },
   "files": [
     "dist"
@@ -65,7 +66,7 @@
     "@civitas-cerebrum/element-repository": "^0.3.5",
     "@civitas-cerebrum/email-client": "^0.0.10",
     "@civitas-cerebrum/sql-client": "^0.1.2",
-    "@civitas-cerebrum/wasapi": "^0.0.5",
+    "@civitas-cerebrum/wasapi": "^0.0.6",
     "debug": "^4.4.3",
     "dotenv": "^17.3.1"
   },

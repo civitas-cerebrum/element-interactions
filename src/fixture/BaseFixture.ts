@@ -22,6 +22,7 @@ import {
     PlaywrightWorkerOptions,
 } from '@playwright/test';
 import { Steps } from '../steps/CommonSteps';
+import { attachApiTranscript } from '../api/ApiTranscript';
 import { log } from '../logger/Logger';
 import { AppiumFactory } from '../appium/AppiumFactory';
 import { AppNotInForegroundError, describeAppState } from '../appium/AppiumDevice';
@@ -137,6 +138,18 @@ export interface BaseFixtureOptions {
      * ```
      */
     apiProviders?: Record<string, string>;
+    /**
+     * Attach the test's API transcript: every `steps.api*` call (request, response, the
+     * `verifyApiStatus` / `verifyApiHeader` / `verifyApiField` checks on it, and the values carried
+     * from one call to the next), redacted, as `api-transcript` (application/json), also written to
+     * `api-transcript.json` in the test's output directory. Format `achilles/api-transcript@1`;
+     * Achilles' `achilles-flow` renders it as a flow page and a captioned video.
+     *
+     * Attached only when the test made at least one API call. `E2E_API_TRANSCRIPT=0` turns it off for
+     * a run. Needs a wasapi with the exchange hook; with an older one nothing is recorded.
+     * Default: `true`.
+     */
+    apiTranscript?: boolean;
     /**
      * Connection string for the default SQL client. When set, `steps.sqlQuery/
      * sqlExecute/...` can be called without a provider name.
@@ -608,7 +621,7 @@ function webFixture(baseTest: typeof base, locatorPath: string, options: BaseFix
             // its web entry even when the file also holds android / ios pages.
             await use(new ElementRepository(page, locatorPath, { platform: 'web', defaultTimeout: options?.repoTimeout }));
         },
-        steps: async ({ repo }, use) => {
+        steps: async ({ repo }, use, testInfo) => {
             const steps = new Steps(repo, {
                 emailCredentials: options?.emailCredentials,
                 timeout: options?.timeout,
@@ -620,6 +633,7 @@ function webFixture(baseTest: typeof base, locatorPath: string, options: BaseFix
                 dbConnectTimeoutMs: options?.dbConnectTimeoutMs,
             });
             await use(steps);
+            await attachApiTranscript(steps.apiTranscript, testInfo, { enabled: options?.apiTranscript });
             await steps.closeDbConnections();
         },
         interactions: async ({ page }, use) => {
@@ -734,7 +748,7 @@ function platformFixture(
         repo: async ({ _eiPlatformSession }, use) => {
             await use(new ElementRepository(_eiPlatformSession.driver, locatorPath, { platform, defaultTimeout: options?.repoTimeout }));
         },
-        steps: async ({ _eiFactory, repo }, use) => {
+        steps: async ({ _eiFactory, repo }, use, testInfo) => {
             // The factory owns timeout and interception: neither is passed here.
             const steps = new Steps(_eiFactory, repo, {
                 emailCredentials: options?.emailCredentials,
@@ -745,6 +759,7 @@ function platformFixture(
                 dbConnectTimeoutMs: options?.dbConnectTimeoutMs,
             });
             await use(steps);
+            await attachApiTranscript(steps.apiTranscript, testInfo, { enabled: options?.apiTranscript });
             await steps.closeDbConnections();
         },
         interactions: async ({ _eiFactory }, use) => {

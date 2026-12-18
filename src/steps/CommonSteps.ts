@@ -18,6 +18,16 @@ import { PlatformNotSupportedError, isFatalDriverError } from '@civitas-cerebrum
 import { actionFamilyOf, assertFactoryFamily, requireDevicePlatform, requireWebPlatform } from './platformGuard';
 import { EmailClient, EmailClientConfig, EmailSendOptions, EmailReceiveOptions, ReceivedEmail, EmailMarkOptions, EmailMarkAction, EmailFilter } from '@civitas-cerebrum/email-client';
 import { WasapiClient, ApiResponse } from '@civitas-cerebrum/wasapi';
+import { ApiTranscriptRecorder, evaluateField, responseBody } from '../api/ApiTranscript';
+import { Redactor, redactedBody, capText, isSecretHeader, isSecretKey } from '../api/redact';
+
+/** Options of `steps.apiGet` / `apiPost`. `actor` labels the call in the API transcript and is never sent. */
+export interface ApiCallOptions {
+    query?: Record<string, string>;
+    headers?: Record<string, string>;
+    /** Who makes the call, e.g. `'Manager'`: shown in the API transcript and flow view, never sent over the wire. */
+    actor?: string;
+}
 import { SqlClient, SqlResult, QueryBuilder, UnsupportedEngineException } from '@civitas-cerebrum/sql-client';
 import { StepOptions, DropdownSelectOptions, TextVerifyOptions, CountVerifyOptions, DragAndDropOptions, ListedElementOptions, ListedElementMatch, VerifyListedOptions, GetListedDataOptions, FillFormValue, GetAllOptions, ScreenshotOptions, IsVisibleOptions, StorageVerifyOptions, WindowVerifyOptions, VisualMatchOptions, VisualMaskTarget } from '../enum/Options';
 import type { BrowserResponse, BrowserRequestOptions } from '../playwright/BrowserRequest';
@@ -276,6 +286,11 @@ export class Steps {
     private webInterrupts = new Map<string, Locator>();
     private email: EmailClient | null;
     private apiClients: Map<string, WasapiClient>;
+    /**
+     * Every `api*` call of these steps and the checks made on them, for the API transcript the
+     * fixture attaches at teardown (`apiTranscript` option). Shared with `forPage()` copies.
+     */
+    readonly apiTranscript: ApiTranscriptRecorder;
     /** Lazily-built SqlClient cache, keyed by provider name (constructed on first DB step). */
     private dbClients: Map<string, SqlClient>;
     /** Provider name → connection string. Clients are built on first use so a missing driver fails at the first DB step, not at fixture setup. */
@@ -381,6 +396,8 @@ export class Steps {
                 this.apiClients.set(name, new WasapiClient.Builder().setBaseUrl(url).setLogHeaders(false).buildRaw());
             }
         }
+        this.apiTranscript = new ApiTranscriptRecorder();
+        for (const [name, client] of this.apiClients) this.apiTranscript.watch(client, name);
         const { dbUrl, dbProviders, dbConnectTimeoutMs } = options ?? {};
         // Register connection strings only — clients are constructed lazily on the
         // first DB step so a missing engine driver surfaces a clear, actionable error
@@ -721,6 +738,9 @@ export class Steps {
         guardResolutionTarget(repo);
         const bound = new Steps(repo, this.pageIndependentOptions);
         bound.apiClients = this.apiClients;
+        // One transcript per test: the copy records into the opener's recorder.
+        bound.apiTranscript.dispose();
+        (bound as { apiTranscript: ApiTranscriptRecorder }).apiTranscript = this.apiTranscript;
         bound.dbClients = this.dbClients;
         bound.dbConfigs = this.dbConfigs;
         // One email client for the whole test, as the docstring promises: the
@@ -3341,88 +3361,97 @@ export class Steps {
      * Issues an HTTP GET against the default API client, or the named provider
      * when the first argument matches a key in `apiProviders`.
      *
+     * `actor` labels the call in the API transcript (who made it, e.g. `'Employee'`); it is never sent.
+     *
      * @example
      * ```ts
      * const res = await steps.apiGet<User>('/users/42');
      * const res = await steps.apiGet<User[]>('billing', '/users', { query: { active: 'true' } });
+     * const res = await steps.apiGet<Payslip[]>('/payslips', { headers: { Authorization: `Bearer ${token}` }, actor: 'Employee' });
      * ```
      */
-    async apiGet<T>(pathOrProvider: string, pathOrOptions?: string | { query?: Record<string, string>; headers?: Record<string, string> }, maybeOptions?: { query?: Record<string, string>; headers?: Record<string, string> }): Promise<ApiResponse<T>> {
+    async apiGet<T>(pathOrProvider: string, pathOrOptions?: string | ApiCallOptions, maybeOptions?: ApiCallOptions): Promise<ApiResponse<T>> {
         const { client, path, options } = this.resolveApiArgs(pathOrProvider, pathOrOptions, maybeOptions);
         log.api('GET %s', path);
-        return await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'GET',
             path,
             queryParams: options?.query,
             headers: options?.headers,
-        });
+        }));
+        return res;
     }
 
     /**
      * Issues an HTTP POST with an optional JSON body against the default API
      * client, or the named provider when the first argument matches a key in
-     * `apiProviders`.
+     * `apiProviders`. `actor` labels the call in the API transcript; it is never sent.
      */
-    async apiPost<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; query?: Record<string, string>; headers?: Record<string, string> }): Promise<ApiResponse<T>> {
+    async apiPost<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: ApiCallOptions & { pathParams?: Record<string, string> }): Promise<ApiResponse<T>> {
         const { client, path, body, options } = this.resolveApiArgsWithBody(pathOrProvider, bodyOrPath, optionsOrBody, maybeOptions);
         log.api('POST %s', path);
-        return await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'POST',
             path,
             body,
             pathParams: options?.pathParams,
             queryParams: options?.query,
             headers: options?.headers,
-        });
+        }));
+        return res;
     }
 
     /**
      * Issues an HTTP PUT with an optional JSON body against the default API
      * client, or the named provider when the first argument matches a key in
-     * `apiProviders`.
+     * `apiProviders`. `actor` labels the call in the API transcript; it is never sent.
      */
-    async apiPut<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string> }): Promise<ApiResponse<T>> {
+    async apiPut<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }): Promise<ApiResponse<T>> {
         const { client, path, body, options } = this.resolveApiArgsWithBody(pathOrProvider, bodyOrPath, optionsOrBody, maybeOptions);
         log.api('PUT %s', path);
-        return await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'PUT',
             path,
             body,
             pathParams: options?.pathParams,
             headers: options?.headers,
-        });
+        }));
+        return res;
     }
 
     /**
      * Issues an HTTP DELETE against the default API client, or the named
      * provider when the first argument matches a key in `apiProviders`.
+     * `actor` labels the call in the API transcript; it is never sent.
      */
-    async apiDelete<T>(pathOrProvider: string, pathOrOptions?: string | { pathParams?: Record<string, string>; headers?: Record<string, string> }, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string> }): Promise<ApiResponse<T>> {
+    async apiDelete<T>(pathOrProvider: string, pathOrOptions?: string | { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }): Promise<ApiResponse<T>> {
         const { client, path, options } = this.resolveApiArgs(pathOrProvider, pathOrOptions, maybeOptions);
         log.api('DELETE %s', path);
-        return await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'DELETE',
             path,
             pathParams: options?.pathParams,
             headers: options?.headers,
-        });
+        }));
+        return res;
     }
 
     /**
      * Issues an HTTP PATCH with an optional JSON body against the default API
      * client, or the named provider when the first argument matches a key in
-     * `apiProviders`.
+     * `apiProviders`. `actor` labels the call in the API transcript; it is never sent.
      */
-    async apiPatch<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string> }): Promise<ApiResponse<T>> {
+    async apiPatch<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }): Promise<ApiResponse<T>> {
         const { client, path, body, options } = this.resolveApiArgsWithBody(pathOrProvider, bodyOrPath, optionsOrBody, maybeOptions);
         log.api('PATCH %s', path);
-        return await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'PATCH',
             path,
             body,
             pathParams: options?.pathParams,
             headers: options?.headers,
-        });
+        }));
+        return res;
     }
 
     /**
@@ -3461,32 +3490,79 @@ export class Steps {
 
     /**
      * Asserts that an `ApiResponse` returned the expected HTTP status code.
-     * Throws with the response body embedded on failure.
+     * Throws with the response body (redacted, capped at 2 KB) on failure.
+     * The check is recorded on the call in the API transcript, passed or failed.
      */
     async verifyApiStatus(response: ApiResponse<unknown>, expectedStatus: number): Promise<void> {
         log.verify('Verifying API response status is %d (actual: %d)', expectedStatus, response.status);
-        if (response.status !== expectedStatus) {
-            throw new Error(`Expected API status ${expectedStatus} but got ${response.status}. Body: ${response.rawBody}`);
-        }
+        const pass = response.status === expectedStatus;
+        const message = pass ? undefined : `Expected API status ${expectedStatus} but got ${response.status}. Body: ${redactedBody(response.rawBody)}`;
+        this.apiTranscript.addCheck(response, { kind: 'status', path: 'status', expected: expectedStatus, actual: response.status, pass, ...(message ? { message } : {}) });
+        if (message) throw new Error(message);
     }
 
     /**
      * Asserts that an `ApiResponse` contains the given header (case-insensitive),
-     * and optionally matches the expected value exactly.
+     * and optionally matches the expected value exactly. Secret headers
+     * (authorization, cookies, tokens) are masked in the failure message.
+     * The check is recorded on the call in the API transcript, passed or failed.
      */
     async verifyApiHeader(response: ApiResponse<unknown>, headerName: string, expectedValue?: string): Promise<void> {
         const lowerName = headerName.toLowerCase();
         const actual = Object.entries(response.headers).find(([k]) => k.toLowerCase() === lowerName);
+        const r = new Redactor();
+        const shown = (v: string) => (isSecretHeader(headerName) ? r.secret(v) : r.text(v));
 
         if (!actual) {
-            throw new Error(`Expected API response to contain header "${headerName}" but it was not found. Headers: ${JSON.stringify(response.headers)}`);
+            const message = `Expected API response to contain header "${headerName}" but it was not found. Headers: ${capText(JSON.stringify(r.headers(response.headers)))}`;
+            this.apiTranscript.addCheck(response, { kind: 'header', path: headerName, expected: expectedValue ?? null, actual: null, pass: false, message });
+            throw new Error(message);
         }
 
-        log.verify('Verifying API header "%s" is present (value: "%s")', headerName, actual[1]);
+        log.verify('Verifying API header "%s" is present (value: "%s")', headerName, shown(actual[1]));
 
-        if (expectedValue !== undefined && actual[1] !== expectedValue) {
-            throw new Error(`Expected header "${headerName}" to be "${expectedValue}" but got "${actual[1]}"`);
+        const pass = expectedValue === undefined || actual[1] === expectedValue;
+        const message = pass ? undefined : `Expected header "${headerName}" to be "${capText(shown(expectedValue!))}" but got "${capText(shown(actual[1]))}"`;
+        this.apiTranscript.addCheck(response, { kind: 'header', path: headerName, expected: expectedValue ?? null, actual: actual[1], pass, ...(message ? { message } : {}) });
+        if (message) throw new Error(message);
+    }
+
+    /**
+     * Asserts one field of an `ApiResponse` body with deep equality. `path` is dot notation over the
+     * response body; numeric segments index arrays, and `*` means every element must match
+     * (`items.*.employeeId`). On failure the message names the first offending concrete path
+     * (`items.1.employeeId`), with values redacted and capped at 2 KB.
+     *
+     * Prefer it to a raw `expect(res.body.x)`: the check is recorded on the call in the API transcript,
+     * so the flow view shows what each call proved.
+     *
+     * @example
+     * ```ts
+     * await steps.verifyApiField(res, 'error.code', 'forbidden');
+     * await steps.verifyApiField(res, 'items.*.employeeId', 3307);
+     * ```
+     */
+    async verifyApiField(response: ApiResponse<unknown>, path: string, expected: unknown): Promise<void> {
+        log.verify('Verifying API field "%s"', path);
+        const result = evaluateField(responseBody(response), path, expected);
+        let message: string | undefined;
+        if (!result.pass) {
+            const r = new Redactor();
+            const secret = path.split('.').some(seg => seg !== '*' && !/^\d+$/.test(seg) && isSecretKey(seg));
+            const show = (v: unknown) => capText(JSON.stringify(r.value(v === undefined ? null : v, secret)) ?? 'undefined');
+            const where = result.failAt ? ` (first failing element: ${result.failAt})` : '';
+            message = `Expected API field "${path}" to equal ${show(expected)} but got ${show(result.actual)}${where}${result.message ? `: ${result.message}` : ''}`;
         }
+        this.apiTranscript.addCheck(response, {
+            kind: 'field',
+            path,
+            expected,
+            actual: result.actual,
+            pass: result.pass,
+            ...(result.failAt ? { failAt: result.failAt } : {}),
+            ...(result.message || message ? { message: message ?? result.message } : {}),
+        });
+        if (message) throw new Error(message);
     }
 
     /**
