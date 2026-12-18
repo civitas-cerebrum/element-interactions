@@ -98,7 +98,7 @@ const NON_UI = [
     // email
     'sendEmail', 'receiveEmail', 'receiveAllEmails', 'cleanEmails', 'markEmail',
     // API (wasapi)
-    'apiGet', 'apiPost', 'apiPut', 'apiDelete', 'apiPatch', 'apiHead', 'verifyApiStatus', 'verifyApiHeader',
+    'apiGet', 'apiPost', 'apiPut', 'apiDelete', 'apiPatch', 'apiHead', 'verifyApiStatus', 'verifyApiHeader', 'verifyApiField',
     // SQL
     'sqlQuery', 'sqlExecute', 'sqlTransaction', 'sqlPing', 'sqlScript', 'sqlSelect', 'sqlInsert', 'sqlUpdate',
     'sqlDelete', 'closeDbConnections', 'verifySqlRowCount', 'verifySqlValue', 'verifySqlContains', 'verifySqlColumn',
