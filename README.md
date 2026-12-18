@@ -877,10 +877,10 @@ The library reaches the server through WebdriverIO 10 and sends only W3C command
 
 | Appium server | UiAutomator2 driver | XCUITest driver | Node on the server's machine |
 |---|---|---|---|
-| 3.x | 8.x | up to 12.x | as Appium 3 requires |
-| 4.x | 9.x or 10.x | 13.x | `^22.22.2 \|\| ^24.15.0 \|\| >=26` |
+| 3.x | 5.x to 8.x (CI: 8.7.3) | 10.x to 12.x (CI: 12.22.8) | `^20.19.0 \|\| ^22.12.0 \|\| >=24` |
+| 4.x | 9.x or 10.x (CI: 10.6.0) | 13.x (CI: 13.8.6) | `^22.22.2 \|\| ^24.15.0 \|\| >=26` |
 
-A driver major is made for one Appium major (its `peerDependencies.appium`), so the server and its drivers are upgraded together. An Appium 4 server still loads a driver made for Appium 3, with a start-up warning that it "may be incompatible with the current version of Appium"; that pairing is not tested here, so treat the warning as a setup fault and install the matching driver.
+A driver major is made for one Appium major (its `peerDependencies.appium`: UiAutomator2 5.x to 8.x and XCUITest 10.x to 12.x declare `^3.0.0-rc.2`, UiAutomator2 9.x and 10.x and XCUITest 13.x declare Appium 4; XCUITest 9.x is for Appium 2), so the server and its drivers are upgraded together. An Appium 4 server still loads a driver made for Appium 3, with a start-up warning that it "may be incompatible with the current version of Appium"; that pairing is not tested here, so treat the warning as a setup fault and install the matching driver.
 
 What changes for a project when its server moves to Appium 4 (checked against 4.0.2):
 
