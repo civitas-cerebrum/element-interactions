@@ -19,8 +19,13 @@
     visible its handler runs, then the step goes on. A step whose element is already there pays nothing extra
     outside the window. A handler's own steps never run a handler; `times` limits how often it runs; registering the
     same element again restarts the window (after a relaunch).
-    The check runs in every wait a step makes: `waitForState`, the verifications' polls, and the element waits of the
-    actions (`click`, `fill`, `check`, …) and extractions (`getText`, `getAttribute`, `getInputValue`).
+    The wait-time check runs in `waitForState`, the verifications' polls, the element waits of the step actions
+    (`click`, `fill`, `typeSequentially`, `doubleClick`, `check`, `uncheck`, `clearInput`, `dragAndDrop`) and
+    extractions (`getText`, `getAttribute`, `getInputValue`), and `steps.on(…).click()`. Gestures (`swipe`,
+    `longPress`, `scrollUntilFound`, …), `scrollIntoView` and the chain actions that call an element primitive
+    (`steps.on(…).fill()` and the like) wait inside element-repository: they get the before-step check only.
+    One check runs at a time; a handler that a timed-out step left running ends before the next step's first
+    command, and a screen whose `times` are used up is no longer checked.
   - **Not covered on a device:** a screen that arrives in the middle of a step, after its check and before its
     tap, is caught by the next step's check or wait, not by that step.
 

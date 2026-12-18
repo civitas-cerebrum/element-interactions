@@ -112,7 +112,7 @@ const NOT_STEPS = [
     'actionWithStrategy', 'requireListMatch', 'verifyStorage', 'resolveVisualMaskLocators', 'getApiClient',
     'resolveApiArgs', 'resolveApiArgsWithBody', 'getDbClient', 'resolveSqlArgs', 'bindBuilder',
     'requirePlatform', 'requireDeviceStep', 'stepAppId', 'deviceVerifyOptions',
-    'setInterruptCheck', 'watchedRepo', 'beforeLookup', 'checkInterrupts',
+    'setInterruptCheck', 'watchedRepo', 'beforeLookup', 'checkInterrupts', 'runInterruptChecks', 'actionFamily',
 ];
 
 // ─── ElementAction (steps.on) and matcher-tree classification ────────────────
