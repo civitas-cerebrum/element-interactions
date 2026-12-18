@@ -10,14 +10,18 @@
   written to `api-transcript.json` in the test's output directory, when the test
   made at least one API call. Values carried from an earlier response into a
   later request are linked (`kind: "inferred"`: 8+ characters, not numeric or a
-  literal, found in exactly one earlier response). Achilles' `achilles-flow`
+  literal, found in exactly one earlier response; never through a protocol
+  header such as `content-type`, `accept`, `user-agent`, `date` or `etag`,
+  listed in `PROTOCOL_HEADERS`). Achilles' `achilles-flow`
   renders it. Off with the fixture option `apiTranscript: false` or
   `E2E_API_TRANSCRIPT=0`.
 - **`steps.verifyApiField(response, path, expected)`**: deep equality of one
   body field; `*` checks every element (`items.*.employeeId`) and a failure
   names the first offending one (`items.1.employeeId`).
 - **`actor`** in the options of `apiGet` / `apiPost` / `apiPut` / `apiPatch` /
-  `apiDelete`: labels the call in the transcript, never sent.
+  `apiDelete`: labels the call in the transcript, never sent. The label is
+  taken when the call is recorded, so a call whose request fails (connection
+  refused, timeout) keeps its actor, and concurrent calls keep their own.
 
 ### Changed
 

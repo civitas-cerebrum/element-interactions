@@ -6,7 +6,7 @@ import { test, expect } from './fixture/StepFixture';
 import { Steps } from '../src/steps/CommonSteps';
 import {
     ApiTranscriptRecorder, RecordedExchange, attachApiTranscript, evaluateField, inferLinks, isDistinctive,
-    transcriptEnabled, transcriptTest, API_TRANSCRIPT_SCHEMA, MAX_BODY_CHARS,
+    transcriptEnabled, transcriptTest, API_TRANSCRIPT_SCHEMA, MAX_BODY_CHARS, PROTOCOL_HEADERS, isProtocolHeaderPath,
 } from '../src/api/ApiTranscript';
 import { Redactor, maskValue, capText, redactedBody, secretEnvValues, isSecretHeader, isSecretKey } from '../src/api/redact';
 
@@ -192,6 +192,28 @@ test.describe('TC_TRANSCRIPT_002: field paths and inferred links', () => {
 });
 
 // ─── recorder ────────────────────────────────────────────────────────────────
+
+test.describe('TC_TRANSCRIPT_005: protocol headers never link', () => {
+    test('a value carried only through protocol headers (either side) makes no link; the same value in a body does', () => {
+        const proto = { 'content-type': 'application/vnd.invented+json', 'user-agent': 'invented-agent/1.0', etag: '"etag-invented-77"', server: 'invented-server/2.4' };
+        const links = inferLinks([
+            exchange('h-1', { res: { headers: { ...proto, 'x-trace-ref': 'trace-invented-001' } } }),
+            exchange('h-2', { req: { headers: { 'Content-Type': 'application/vnd.invented+json', 'User-Agent': 'invented-agent/1.0', 'If-None-Match': '"etag-invented-77"', Accept: 'invented-server/2.4', 'x-trace': 'trace-invented-001' } } }),
+            exchange('h-3', { req: { body: { kind: 'application/vnd.invented+json' }, headers: { Host: 'invented-server/2.4' } } }),
+        ]);
+        expect(links[1]).toEqual([{ from: 0, fromPath: 'response.headers.x-trace-ref', toPath: 'request.headers.x-trace', value: 'trace-invented-001' }]);
+        // a protocol header on the response side is never a source, even for a request body field
+        expect(links[2]).toEqual([]);
+    });
+
+    test('the list is the contract\'s sixteen, matched case-insensitively on request and response paths only', () => {
+        expect([...PROTOCOL_HEADERS].sort()).toEqual(['accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'content-length', 'content-type', 'date', 'etag', 'host', 'if-none-match', 'pragma', 'server', 'transfer-encoding', 'user-agent', 'vary']);
+        expect(isProtocolHeaderPath('request.headers.Content-Type')).toBe(true);
+        expect(isProtocolHeaderPath('response.headers.etag')).toBe(true);
+        expect(isProtocolHeaderPath('response.headers.authorization')).toBe(false);
+        expect(isProtocolHeaderPath('response.body.content-type')).toBe(false);
+    });
+});
 
 test.describe('TC_TRANSCRIPT_003: the recorder and the built transcript', () => {
     test('build(): redacted calls, ordered by start, ids c<seq>, links with masked display', () => {
@@ -392,6 +414,37 @@ test.describe('TC_TRANSCRIPT_004: Steps record their calls and checks', () => {
         await steps.verifyApiField(res, 'user', { id: 3307 });
         const checks = steps.apiTranscript.build({ title: 't', file: 'f', status: 'failed' }, NO_ENV).calls[0].checks;
         expect(checks.map(c => c.pass)).toEqual([false, false, true]);
+    });
+
+    test('a call whose request fails keeps its actor and provider; concurrent calls keep their own actors', async ({ repo }) => {
+        const dead = await new Promise<number>(resolve => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)); }); });
+        const steps = new Steps(repo, { apiBaseUrl: base, apiProviders: { dead: `http://127.0.0.1:${dead}` } });
+        await expect(steps.apiGet('dead', '/api/health', { actor: 'Ghost' })).rejects.toThrow();
+        await expect(steps.apiPost('dead', '/x', { a: 1 }, { actor: 'Ghost 2' })).rejects.toThrow();
+        await Promise.all([
+            steps.apiGet('/one', { actor: 'Alpha' }),
+            steps.apiGet('/two', { actor: 'Beta' }),
+            steps.apiPut('/three', { a: 1 }),
+        ]);
+        await steps.apiGet('/four');
+        const calls = steps.apiTranscript.build({ title: 't', file: 'f', status: 'failed' }, NO_ENV).calls;
+        expect(calls[0]).toMatchObject({ provider: 'dead', actor: 'Ghost', response: null });
+        expect(calls[0].error?.message).toBeTruthy();
+        expect(calls[1]).toMatchObject({ provider: 'dead', actor: 'Ghost 2', response: null });
+        const byPath = Object.fromEntries(calls.slice(2).map(c => [c.request.path, c.actor ?? '-']));
+        expect(byPath).toEqual({ '/one': 'Alpha', '/two': 'Beta', '/three': '-', '/four': '-' });
+    });
+
+    test('actingAs labels what the call records and passes its result and errors through', async () => {
+        const rec = new ApiTranscriptRecorder();
+        const client = new WasapiClient.Builder().setBaseUrl(base).setLogHeaders(false).buildRaw();
+        rec.watch(client);
+        const res = await rec.actingAs('Robot', () => client.execute({ method: 'GET', path: '/ping' })) as { status: number };
+        expect(res.status).toBe(200);
+        await expect(rec.actingAs('Robot', () => Promise.reject(new Error('invented failure')))).rejects.toThrow('invented failure');
+        await rec.actingAs(undefined, () => client.execute({ method: 'GET', path: '/ping' }));
+        expect(rec.build({ title: 't', file: 'f', status: 'passed' }, NO_ENV).calls.map(c => c.actor ?? '-')).toEqual(['Robot', '-']);
+        rec.dispose();
     });
 
     test('forPage copies record into the same transcript', async ({ repo, page }) => {

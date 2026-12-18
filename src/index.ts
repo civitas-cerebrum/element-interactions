@@ -64,7 +64,7 @@ export { Steps } from './steps/CommonSteps';
 export type { StepsOptions, ApiCallOptions } from './steps/CommonSteps';
 
 // API transcript (achilles/api-transcript@1): recorder, redaction, and the teardown attach
-export { ApiTranscriptRecorder, attachApiTranscript, transcriptEnabled, evaluateField, inferLinks, isDistinctive, API_TRANSCRIPT_SCHEMA } from './api/ApiTranscript';
+export { ApiTranscriptRecorder, attachApiTranscript, transcriptEnabled, evaluateField, inferLinks, isDistinctive, isProtocolHeaderPath, PROTOCOL_HEADERS, API_TRANSCRIPT_SCHEMA } from './api/ApiTranscript';
 export type { ApiTranscript, ApiTranscriptCall, ApiTranscriptTest, ApiCheck, ApiLink, RecordedExchange, FieldResult } from './api/ApiTranscript';
 export { Redactor, maskValue, REDACTION_RULES } from './api/redact';
 export { ElementAction } from './steps/ElementAction';

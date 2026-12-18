@@ -3201,13 +3201,12 @@ export class Steps {
     async apiGet<T>(pathOrProvider: string, pathOrOptions?: string | ApiCallOptions, maybeOptions?: ApiCallOptions): Promise<ApiResponse<T>> {
         const { client, path, options } = this.resolveApiArgs(pathOrProvider, pathOrOptions, maybeOptions);
         log.api('GET %s', path);
-        const res = await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'GET',
             path,
             queryParams: options?.query,
             headers: options?.headers,
-        });
-        this.apiTranscript.label(res, options?.actor);
+        }));
         return res;
     }
 
@@ -3219,15 +3218,14 @@ export class Steps {
     async apiPost<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: ApiCallOptions & { pathParams?: Record<string, string> }): Promise<ApiResponse<T>> {
         const { client, path, body, options } = this.resolveApiArgsWithBody(pathOrProvider, bodyOrPath, optionsOrBody, maybeOptions);
         log.api('POST %s', path);
-        const res = await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'POST',
             path,
             body,
             pathParams: options?.pathParams,
             queryParams: options?.query,
             headers: options?.headers,
-        });
-        this.apiTranscript.label(res, options?.actor);
+        }));
         return res;
     }
 
@@ -3239,14 +3237,13 @@ export class Steps {
     async apiPut<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }): Promise<ApiResponse<T>> {
         const { client, path, body, options } = this.resolveApiArgsWithBody(pathOrProvider, bodyOrPath, optionsOrBody, maybeOptions);
         log.api('PUT %s', path);
-        const res = await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'PUT',
             path,
             body,
             pathParams: options?.pathParams,
             headers: options?.headers,
-        });
-        this.apiTranscript.label(res, options?.actor);
+        }));
         return res;
     }
 
@@ -3258,13 +3255,12 @@ export class Steps {
     async apiDelete<T>(pathOrProvider: string, pathOrOptions?: string | { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }): Promise<ApiResponse<T>> {
         const { client, path, options } = this.resolveApiArgs(pathOrProvider, pathOrOptions, maybeOptions);
         log.api('DELETE %s', path);
-        const res = await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'DELETE',
             path,
             pathParams: options?.pathParams,
             headers: options?.headers,
-        });
-        this.apiTranscript.label(res, options?.actor);
+        }));
         return res;
     }
 
@@ -3276,14 +3272,13 @@ export class Steps {
     async apiPatch<T>(pathOrProvider: string, bodyOrPath?: unknown, optionsOrBody?: unknown, maybeOptions?: { pathParams?: Record<string, string>; headers?: Record<string, string>; actor?: string }): Promise<ApiResponse<T>> {
         const { client, path, body, options } = this.resolveApiArgsWithBody(pathOrProvider, bodyOrPath, optionsOrBody, maybeOptions);
         log.api('PATCH %s', path);
-        const res = await client.execute<T>({
+        const res = await this.apiTranscript.actingAs(options?.actor, () => client.execute<T>({
             method: 'PATCH',
             path,
             body,
             pathParams: options?.pathParams,
             headers: options?.headers,
-        });
-        this.apiTranscript.label(res, options?.actor);
+        }));
         return res;
     }
 

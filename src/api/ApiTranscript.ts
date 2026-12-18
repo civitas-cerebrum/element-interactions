@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'util';
 import * as wasapi from '@civitas-cerebrum/wasapi';
 import type { ApiResponse, WasapiClient } from '@civitas-cerebrum/wasapi';
 import type { TestInfo } from '@playwright/test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Redactor, REDACTION_RULES, isSecretHeader, isSecretKey, maskValue } from './redact';
 import { log } from '../logger/Logger';
 
@@ -115,6 +116,8 @@ export class ApiTranscriptRecorder {
     private readonly entries = new Map<string, Entry>();
     private readonly unsubscribers: Array<() => void> = [];
     private order = 0;
+    /** The actor of the step whose call is in flight: read when its exchange arrives, success or error. */
+    private readonly actorScope = new AsyncLocalStorage<string>();
 
     /**
      * Records every exchange `client` makes, labelled with `provider`. Returns `false`, recording
@@ -129,7 +132,17 @@ export class ApiTranscriptRecorder {
 
     /** Adds one raw exchange (what `watch` does for every exchange of a watched client). */
     record(exchange: RecordedExchange, provider?: string): void {
-        this.entries.set(exchange.callId, { exchange, provider: provider === 'default' ? undefined : provider, checks: [], order: this.order++ });
+        const actor = this.actorScope.getStore();
+        this.entries.set(exchange.callId, { exchange, provider: provider === 'default' ? undefined : provider, checks: [], order: this.order++, ...(actor !== undefined ? { actor } : {}) });
+    }
+
+    /**
+     * Runs `call` with `actor` as the actor of every exchange it makes. The exchange is labelled when it
+     * is recorded, so a call whose request fails (no response to label afterwards) keeps its actor, and
+     * concurrent calls keep their own.
+     */
+    actingAs<R>(actor: string | undefined, call: () => Promise<R>): Promise<R> {
+        return actor === undefined ? call() : this.actorScope.run(actor, call);
     }
 
     /** Whether the installed wasapi can tie a response to its call (needed for actors and checks). */
@@ -299,6 +312,22 @@ function safeDecode(s: string): string {
  * exactly one earlier response (body leaves, headers). Links only go from an earlier response to a
  * later request. Returns per call index the links with `from` as an index.
  */
+/**
+ * Protocol headers: the same few values travel in every exchange (`application/json`, a user agent, a
+ * date), so a match through one of them says nothing about the flow. They never produce a link, on
+ * either side.
+ */
+export const PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
+    'content-type', 'content-length', 'accept', 'accept-encoding', 'accept-language', 'connection', 'host',
+    'user-agent', 'date', 'cache-control', 'pragma', 'transfer-encoding', 'vary', 'etag', 'if-none-match', 'server',
+]);
+
+/** Whether a transcript path (`request.headers.accept`, `response.headers.ETag`) is a protocol header. */
+export function isProtocolHeaderPath(fieldPath: string): boolean {
+    const m = /^(?:request|response)\.headers\.(.+)$/.exec(fieldPath);
+    return m !== null && PROTOCOL_HEADERS.has(m[1].toLowerCase());
+}
+
 export function inferLinks(exchanges: RecordedExchange[]): Array<Array<{ from: number; fromPath: string; toPath: string; value: string }>> {
     // value → (earlier call index → first path)
     const seen = new Map<string, Map<number, string>>();
@@ -306,7 +335,7 @@ export function inferLinks(exchanges: RecordedExchange[]): Array<Array<{ from: n
         const links: Array<{ from: number; fromPath: string; toPath: string; value: string }> = [];
         const done = new Set<string>();
         for (const [toPath, value] of requestValues(exchange)) {
-            if (!isDistinctive(value)) continue;
+            if (!isDistinctive(value) || isProtocolHeaderPath(toPath)) continue;
             const sources = seen.get(value);
             if (!sources || sources.size !== 1) continue;
             const [[from, fromPath]] = [...sources.entries()];
@@ -316,7 +345,7 @@ export function inferLinks(exchanges: RecordedExchange[]): Array<Array<{ from: n
             links.push({ from, fromPath, toPath, value });
         }
         for (const [at, value] of responseValues(exchange)) {
-            if (!isDistinctive(value)) continue;
+            if (!isDistinctive(value) || isProtocolHeaderPath(at)) continue;
             const sources = seen.get(value) ?? new Map<number, string>();
             if (!sources.has(i)) sources.set(i, at);
             seen.set(value, sources);
