@@ -12,6 +12,11 @@ import type { ElementSnapshot, EntryTarget } from './IEntryTarget';
  * `IDevice.getPageSource()`.
  */
 export interface IExtractions {
+    /**
+     * Device families: the check `Steps.whenItAppears` registers, run while an extraction waits for its element (see
+     * `IUtils.setInterruptCheck`). `undefined` removes it. Web families leave it out.
+     */
+    setInterruptCheck?(check: (() => Promise<boolean>) | undefined): void;
     getText(target: Element): Promise<string | null>;
     /**
      * The element's text, trimmed, read once it is attached (waiting up to
