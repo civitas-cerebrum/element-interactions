@@ -13,7 +13,7 @@
     "test:unit": "npm run typecheck:tests && npx playwright test --grep-invert 'Email Integration Tests'",
     "test:email": "npx playwright test --grep 'Email Integration Tests'",
     "test:ui": "npx playwright test --headed",
-    "check:publishable": "node -e \"const d={...require('./package.json').dependencies,...require('./package.json').devDependencies}; const bad=Object.entries(d).filter(([,v])=>/^(file|link):/.test(v)); if(bad.length){console.error('Unpublishable deps:',bad);process.exit(1)}\"",
+    "check:publishable": "node scripts/check-publishable.mjs",
     "prepublishOnly": "npm run check:publishable && npm run build",
     "test:quiet": "TESTER_DEBUG=false npx playwright test",
     "test:coverage": "npx test-coverage",

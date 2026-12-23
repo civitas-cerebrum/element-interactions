@@ -156,8 +156,8 @@ jobs:
           echo "Open PRs on $FIX_BRANCH after dispatch: ${opened:-<lookup failed>}"
 
       # cheerio is replaced by a placeholder in this repository's own tree, so the
-      # audit above cannot see it. This fails once the newest cheerio is clean and
-      # the placeholder has to go.
+      # audit above cannot see it. This fails once the newest cheerio that webdriverio
+      # accepts is clean and the placeholder has to go.
       - name: 🧹 Is the cheerio placeholder still needed?
         if: always()
         run: node tools/no-cheerio/check.mjs

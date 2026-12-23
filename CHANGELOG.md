@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-### Known
+### Security
 
-- **With `webdriverio` installed, `npm audit` reports findings in `domutils`, `parse5` and `css-what`**, some of them
-  high. Only platform (Android, iOS) projects have it; web-only projects do not. The packages come with `cheerio`,
-  which WebdriverIO loads for its `getHTML()` command and this package never calls. The fix is in `cheerio`'s main
-  branch and arrives with its first release after 1.2.0, through a normal update. This repository's own audit does not
-  show them, because it replaces `cheerio` by a placeholder (`tools/no-cheerio`).
+- **Up to 0.4.1, every project has `domutils` findings (high) in `npm audit`**, through `email-client` and its mail
+  parser. Upgrade to this version; web-only projects then have none.
+- **With `webdriverio` installed, `npm audit` still reports findings**, some of them high, in `domutils`, `parse5` and
+  `css-what` (through `cheerio`) and moderate ones in `minimatch`. Only platform (Android, iOS) projects have it.
+  WebdriverIO loads `cheerio` only for its `getHTML()` command, which this package never calls. The first three go away
+  once `cheerio` and its `cheerio-select` have released their fixed versions; there is no date yet. This repository's
+  own audit does not show what comes with `cheerio`, because it replaces it by a placeholder (`tools/no-cheerio`).
 
 ### Added
 
