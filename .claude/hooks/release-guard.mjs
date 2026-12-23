@@ -22,7 +22,12 @@
 // The guard protects against an agent that releases without thinking, not against one that hides it on purpose.
 // Known limits, accepted for that reason:
 //   - Release text saved to a file that a later command, a hook manager or `rg --pre` runs; text built from pieces.
-//   - A script, make target or tool that releases under a name that does not say so.
+//   - A script, make target or tool that releases under a name that does not say so. In a saved text or a text for
+//     another program also one whose name does (`make release`, `scripts/publish.sh`, `npx np`), and a release call
+//     in separate arguments (`['npm', 'publish']` in python or node).
+//   - A branch variable set after `&&` in a line whose first part fails, when the environment already holds a tag
+//     under that name.
+//   - A variable command with an option between its words that this file does not know (`$X --new y publish`).
 //   - A tag pushed by a name that looks like a branch (`git push origin release-tag`), and `gh run rerun` of a
 //     failed publish run: the line does not say what it repeats.
 //   - Asks: a release call spelled out in a text for another program (a script, a test table, JSON), which could run it.
@@ -559,7 +564,8 @@ function variableFiller(line, visible, src) {
   /** Where the name stands on the line as a word or an assignment, so other than as $NAME or ${NAME}. */
   const named = name => (new RegExp(`\\$\\{${name}:?=`).test(visible) ? undefined : [...visible.matchAll(new RegExp(`(?<=^|[\\s;&|("'])${name}(?=$|[\\s;&|)"']|\\+?=)`, 'g'))].map(m => m.index));
 
-  const valueOf = (name, at, quoted) => {
+  // An assignment after `&&` may not run. The variable is then empty: `$B` pushes the current branch, "$B" is refused by git.
+  const valueOf = (name, at) => {
     const places = named(name);
     if (!places) return undefined;
     for (let k = 0; k < at; k++) {
@@ -574,7 +580,6 @@ function variableFiller(line, visible, src) {
       if (!w) continue;
       const value = w.text.slice(name.length + 1);
       const isBranch = value === '$_' && w.holes.length === 1 && CURRENT_BRANCH.test(src.slice(w.holes[0].start, w.holes[0].end));
-      if (c.before === '&&' && !chained(k, at) && !(isBranch && quoted)) continue;
       if (isBranch) return 'HEAD';
       if (!w.dyn && /^[\w./-]+$/.test(value)) return value;
     }
@@ -593,7 +598,7 @@ function variableFiller(line, visible, src) {
     const raw = src.slice(w.start, w.end).replace(/"/g, '');
     if (/['\\`*?[]|\$\(/.test(raw)) return w;
     let known = true;
-    const text = raw.replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, a, b) => valueOf(a ?? b, at, w.quoted) ?? loopValue(a ?? b) ?? ((known = false), ''));
+    const text = raw.replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, a, b) => valueOf(a ?? b, at) ?? loopValue(a ?? b) ?? ((known = false), ''));
     return known && !text.includes('$') ? { ...w, text, dyn: false, holes: [] } : w;
   };
 }
@@ -778,8 +783,11 @@ function toolAction(tool, args, src) {
  * `$X …`: the program is unknown, so only words that spell out a whole release call count (`$X publish`,
  * `$X tag 0.5.0`, `$X release create …`). A variable, flag or file further on says nothing about it.
  */
+const LEADING_VALUES = new Set([...GIT_VALUES, ...NPM_VALUES, '-R', '--repo']);
 function variableAction(words, src) {
-  const args = words[0]?.text === '-C' ? words.slice(2) : words;
+  let k = 0;
+  while (words[k]?.text.startsWith('-')) k += LEADING_VALUES.has(words[k].text) ? 2 : 1;
+  const args = words.slice(k);
   const [sub, next] = args.map(w => (w.dyn ? undefined : w.text));
   const rest = args.slice(1).filter(w => !w.dyn);
   const say = () => ({ action: `a variable command with ${sub}`, args: joined(positionals(rest, TAG_VALUES)) });
@@ -788,6 +796,9 @@ function variableAction(words, src) {
   if (sub === 'tag' && rest.some(version)) return gitAction(args, src);
   if (sub === 'push' && (rest.some(w => /^--(tags|follow-tags|mirror)$/.test(w.text)) || rest.slice(1).some(version))) return say();
   if (sub === 'version' && next && (BUMP.test(next) || version(rest[0]))) return { ...say(), bump: next };
+  if (/^(run|run-script)$/.test(sub ?? '') && next && namesRelease(next)) return say();
+  if (sub === 'api' && /(^|\/)(releases|git\/(refs|tags)|dispatches)(\/|$)/.test(apiCall(args.slice(1)).endpoint?.text ?? '')) return toolAction('gh', args, src);
+  if (sub === 'release' && args[1]?.text.startsWith('-')) return toolAction('gh', args.filter(w => !w.dyn), src);
   if ((sub === 'release' && /^(create|new|edit|upload|delete)$/.test(next ?? '')) || (sub === 'workflow' && next === 'run') || (sub === 'dist-tag' && /^(add|rm|set)$/.test(next ?? ''))) return toolAction(sub === 'dist-tag' ? 'npm' : 'gh', args, src);
   return null;
 }
