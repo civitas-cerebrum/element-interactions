@@ -2,451 +2,902 @@
 // release-guard.mjs — a contributor-only Claude Code PreToolUse hook. It is registered in this
 // repository's .claude/settings.json and is never part of the published package. Two release rules:
 //
-//   1. No patch number past 9. After x.y.9 the next release is x.(y+1).0, never x.y.10.
-//      A tag, `npm version`, `gh release` or a package.json / plugin.json version change that breaks it
-//      is DENIED.
-//   2. No release without the user's explicit approval. Creating, pushing or deleting a tag,
-//      `npm version <bump>`, `npm|pnpm|yarn|bun publish`, `npm dist-tag add|rm|set`, `npm unpublish|deprecate`,
-//      `npm run release|publish`, `gh release create|edit|upload|delete`, a release or tag write through
-//      `gh api`, and dispatching a publish/release/deploy workflow are sent to the user as an ASK, every
-//      time, whatever the session's permission mode.
+//   1. No patch number past 9. After x.y.9 the next release is x.(y+1).0, never x.y.10. A command or a
+//      package.json / plugin.json change that breaks it is DENIED.
+//   2. No release without the user's explicit approval. Tags, version bumps, package publishes, GitHub
+//      releases and publish workflows are sent to the user as an ASK, whatever the permission mode.
 //
-// Only commands the shell would run count. The line is split into words and simple commands the way the
-// shell reads it, so quoted text, heredoc bodies and the arguments of echo, grep, `git log -S`,
-// `git commit -m` or `gh pr create --body` never fire, and a `gh api` read (no fields, or -X GET) is not a
-// write. What does run is followed: `$(…)` and backticks, `bash -c '…'`, `eval`, `xargs`, and a heredoc or
-// echo piped into a shell. A line it cannot split (an unbalanced quote, an unterminated heredoc) falls
-// back to plain pattern matching, so it errs toward asking.
+// How a command is judged, in this order:
 //
-// Self-contained (Node built-ins only) so it can be copied between repositories unchanged.
+//   a. The floor. Plain patterns (`floorActions`) find release words anywhere on the line. They run on the
+//      line with only the text blanked that is proven harmless (`harmlessSpans`): comments, the arguments
+//      of echo, printf, grep, rg, git log/show/diff/grep and gh search, commit messages, PR and issue
+//      titles and bodies, heredocs that are only printed or saved. Text is harmless only while its output
+//      goes nowhere it could run: not into an unknown program, a variable, or a file on a line that also
+//      runs something unknown. Whatever is not proven stays visible, so an unknown wrapper, a keyword, a
+//      deep nesting or a line that cannot be split asks.
+//   b. The catches. `wordActions` reads the words and finds what the patterns miss: option values, quoted
+//      or continued words, `gh api` writes, xargs, and a variable where the tag, ref or workflow belongs.
+//
+// The guard protects against an agent that releases without thinking, not against one that hides it on purpose.
+// Known limits, accepted for that reason:
+//   - Release text saved to a file that a later command, a hook manager or `rg --pre` runs; text built from pieces.
+//   - A script, make target or tool that releases under a name that does not say so.
+//   - A tag pushed by a name that looks like a branch (`git push origin release-tag`).
+//   - A branch variable set in an earlier command asks (`git push origin "$BRANCH"`): push HEAD or
+//     "refs/heads/$BRANCH" instead. So do a mention of release words inside `case`, `find -exec`, `node -e` and
+//     `python -c`, or beside exec, eval, alias or a function.
+//   - Commands run in another repository from a session here are judged too; the hook loads per session.
+//
+// Self-contained (Node built-ins only), copied between repositories unchanged.
 // Reads the hook payload on stdin; prints a PreToolUse decision or nothing (no opinion). Never throws.
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MAX_PATCH = 9;
+const MAX_DEPTH = 6;
+// A longer line is not split: only the patterns read it.
+const MAX_READ = 64 * 1024;
 const VERSION = /(?<![\w.@/-])v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?![\w.])/g;
-const VERSION_NAME = /^v?\d+\.\d+(\.\d+)?([-+.][0-9A-Za-z.+-]*)?$/;
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
-const WORKFLOW_RELEASE = /publish|release|deploy/i;
 
 export function versionsIn(text) {
   return [...String(text).matchAll(VERSION)].map(m => ({ text: m[0], patch: Number(m[3]) }));
 }
 
-// ── the shell model: words, simple commands, heredocs, substitutions ──
+// ── a. the floor: release words anywhere in the text ──
 
-class Unparseable extends Error {}
-
-/** The text of a `$(…)` whose body starts at i: [body, index after the closing paren]. */
-function readSubstitution(s, i) {
-  let depth = 1, q = '';
-  const start = i;
-  for (; i < s.length; i++) {
-    const c = s[i];
-    if (q === "'") { if (c === "'") q = ''; continue; }
-    if (c === '\\') { i++; continue; }
-    if (q === '"') { if (c === '"') q = ''; continue; }
-    if (c === "'" || c === '"') q = c;
-    else if (c === '(') depth++;
-    else if (c === ')' && --depth === 0) return [s.slice(start, i), i + 1];
+export function floorActions(text) {
+  const found = [];
+  for (const seg of String(text).split(/&&|\|\||;|\||\n/)) {
+    const s = seg.trim();
+    let m;
+    if ((m = s.match(/\bgit\s+tag\b(.*)$/))) {
+      const rest = m[1].trim();
+      const listing = rest === '' || /^(-l|--list|-n\d*|--contains|--points-at|--merged|--no-merged|--sort|--format|-v|--verify|-d|--delete)\b/.test(rest);
+      if (!listing) found.push({ action: 'git tag', args: rest });
+    } else if ((m = s.match(/\bgit\s+push\b(.*)$/))) {
+      if (/--tags\b|--follow-tags\b|refs\/tags\//.test(m[1]) || versionsIn(m[1]).length) found.push({ action: 'git push (tag)', args: m[1] });
+    } else if ((m = s.match(/\bnpm\s+version\b(.*)$/))) {
+      const rest = m[1].trim();
+      if (rest && !/^--?(json|help)\b/.test(rest)) found.push({ action: 'npm version', args: rest, bump: rest.split(/\s/)[0] });
+    } else if ((m = s.match(/\bnpm\s+publish\b(.*)$/))) {
+      if (!/--dry-run\b/.test(m[1])) found.push({ action: 'npm publish', args: m[1] });
+    } else if ((m = s.match(/\bgh\s+release\s+(create|edit|upload|delete)\b(.*)$/))) {
+      found.push({ action: `gh release ${m[1]}`, args: m[2] });
+    } else if ((m = s.match(/\bgh\s+workflow\s+run\b(.*)$/)) && /publish|release/i.test(m[1])) {
+      found.push({ action: 'gh workflow run (release)', args: m[1] });
+    }
   }
-  throw new Unparseable('unbalanced $(');
+  return found;
 }
+
+// ── the shell reader: simple commands, their words, redirections and heredocs, with offsets ──
+
+/** The line has a form this reader does not follow. The caller then blanks nothing. */
+class Unreadable extends Error {}
+
+const CLOSERS = new Set(['fi', 'done', 'esac', '}']);
+const LEADS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time', 'command']);
+const UNREADABLE_WORDS = new Set(['case', 'function', 'coproc', 'alias', 'select', 'enable']);
+const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /**
- * Splits a command line into simple commands, each { words, heredocs, pipedFrom }: the shell words with
- * quotes removed, the heredoc bodies fed to it, and the command piped into it. `nested` collects the
- * command strings the line runs inside `$(…)` and backticks, to be judged as lines of their own.
- * Throws Unparseable on a line the shell itself would not accept.
+ * A line as { cmds, comments }. A command is { words, redirs, heredocs, here, next }: `next` is the command
+ * its output is piped into. A word is { text, start, end, dyn, quoted, holes }: `dyn` when the shell would
+ * expand it, `holes` its substitutions, each { start, end, line } (no `line`: not followed).
  */
-export function parse(line, nested = []) {
-  const s = String(line);
-  const cmds = [];
-  const fresh = pipedFrom => ({ words: [], heredocs: [], pipedFrom });
-  let cur = fresh(null);
-  let word = null;            // the word being built, or null between words
-  let redirect = false;       // the word being built is a redirection target, not an argument
-  const pending = [];         // heredocs whose bodies start after the next newline
-  const endWord = () => {
-    if (word === null) return;
-    if (redirect) redirect = false; else cur.words.push(word);
-    word = null;
-  };
-  const endCmd = piped => {
-    endWord();
-    const prev = cur;
-    const any = prev.words.length > 0 || prev.heredocs.length > 0;
-    if (any) cmds.push(prev);
-    cur = fresh(piped && any ? prev : null);
-  };
-  const readBodies = i => {
-    while (pending.length) {
-      const h = pending.shift();
-      const lines = [];
-      for (;;) {
-        if (i >= s.length) throw new Unparseable('unterminated heredoc');
-        const nl = s.indexOf('\n', i);
-        const raw = nl === -1 ? s.slice(i) : s.slice(i, nl);
-        i = nl === -1 ? s.length : nl + 1;
-        if ((h.strip ? raw.replace(/^\t+/, '') : raw) === h.delim) break;
-        lines.push(raw);
-      }
-      h.cmd.heredocs.push(lines.join('\n'));
-    }
-    return i;
-  };
-  const substitution = (i, close) => {
-    if (close === ')') { const [body, k] = readSubstitution(s, i); nested.push(body); return k; }
-    const k = s.indexOf('`', i);
-    if (k === -1) throw new Unparseable('unbalanced backtick');
-    nested.push(s.slice(i, k));
-    return k + 1;
-  };
+export function read(s) {
   let i = 0;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === '\\') {
-      if (s[i + 1] !== '\n') word = (word ?? '') + (s[i + 1] ?? '');
-      i += 2; continue;
+  let depth = 0;
+  const comments = [];
+  const fail = why => { throw new Unreadable(why); };
+
+  const backtickEnd = from => {
+    let k = from;
+    while (k < s.length && s[k] !== '`') k += s[k] === '\\' ? 2 : 1;
+    return k < s.length ? k + 1 : fail('open backtick');
+  };
+  const balancedEnd = (from, open, close) => {
+    let d = 0;
+    for (let k = from; k < s.length; k++) {
+      // A quote in here could hold the closing character, and everything after it would be read wrong.
+      if (/['"\\]/.test(s[k])) fail('quote in an expansion');
+      if (s[k] === open) d++;
+      else if (s[k] === close && --d === 0) return k + 1;
     }
-    if (c === "'") {
-      const end = s.indexOf("'", i + 1);
-      if (end === -1) throw new Unparseable('unbalanced quote');
-      word = (word ?? '') + s.slice(i + 1, end); i = end + 1; continue;
+    return fail(`open ${open}`);
+  };
+  /** The expansion at i, added to the word (or heredoc) `w`; moves i past it. False when `$` is literal. */
+  const expansion = w => {
+    const start = i;
+    let line;
+    if (s[i] === '`') i = backtickEnd(i + 1);
+    else if (s.startsWith('$((', i)) i = balancedEnd(i + 1, '(', ')');
+    else if (s.startsWith('$(', i)) { i += 2; line = list(true); }
+    else if (s.startsWith('${', i)) i = balancedEnd(i + 1, '{', '}');
+    else if (/[A-Za-z0-9_@*#?!$-]/.test(s[i + 1] ?? '')) { w.dyn = true; w.text += '$'; i++; return true; }
+    else return false;
+    w.dyn = true;
+    w.text += '$_';
+    w.holes.push({ start, end: i, line });
+    return true;
+  };
+  const heredocBody = h => {
+    h.start = i;
+    for (;;) {
+      if (i >= s.length) fail('open heredoc');
+      const nl = s.indexOf('\n', i);
+      const end = nl === -1 ? s.length : nl;
+      let text = s.slice(i, end);
+      const lineStart = i;
+      if (h.strip) text = text.replace(/^\t+/, '');
+      if (text === h.delim) { h.end = lineStart; i = end; break; }
+      // `EO\⏎F` is the delimiter to the shell: not followed.
+      if (!h.quoted && text.endsWith('\\')) fail('continued heredoc line');
+      i = end + 1;
     }
-    if (c === '"') {
-      let j = i + 1, text = '';
-      for (;;) {
-        if (j >= s.length) throw new Unparseable('unbalanced quote');
-        const d = s[j];
-        if (d === '"') break;
-        if (d === '\\' && /["\\$`\n]/.test(s[j + 1] ?? '')) { text += s[j + 1]; j += 2; continue; }
-        if (d === '$' && s[j + 1] === '(' && s[j + 2] !== '(') { j = substitution(j + 2, ')'); text += '$(…)'; continue; }
-        if (d === '`') { j = substitution(j + 1, '`'); text += '`…`'; continue; }
-        text += d; j++;
+    const after = i;
+    h.text = s.slice(h.start, h.end);
+    if (!h.quoted) {
+      for (i = h.start; i < h.end;) {
+        if (s[i] === '\\') i += 2;
+        else if ((s[i] === '$' || s[i] === '`') && expansion(h)) { if (i > h.end) fail('expansion past the heredoc'); }
+        else i++;
       }
-      word = (word ?? '') + text; i = j + 1; continue;
     }
-    if (c === '$' && s[i + 1] === '(' && s[i + 2] !== '(') { i = substitution(i + 2, ')'); word = (word ?? '') + '$(…)'; continue; }
-    if (c === '`') { i = substitution(i + 1, '`'); word = (word ?? '') + '`…`'; continue; }
-    if (c === '#' && word === null) { const nl = s.indexOf('\n', i); i = nl === -1 ? s.length : nl; continue; }
-    if (c === '\n') { endCmd(false); i = readBodies(i + 1); continue; }
-    if (c === ' ' || c === '\t') { endWord(); i++; continue; }
-    // A brace is a group only as a word of its own (`{ a; }`); `{}` and `${x}` are word text.
-    if (c === ';' || c === '(' || c === ')' || ((c === '{' || c === '}') && word === null && /^[\s;)]?$/.test(s[i + 1] ?? ''))) { endCmd(false); i++; continue; }
-    if (c === '&') {
-      if (s[i + 1] === '&') { endCmd(false); i += 2; continue; }
-      if (s[i + 1] === '>') { endWord(); redirect = true; i += s[i + 2] === '>' ? 3 : 2; continue; }
-      endCmd(false); i++; continue;
-    }
-    if (c === '|') {
-      if (s[i + 1] === '|') { endCmd(false); i += 2; continue; }
-      endCmd(true); i += s[i + 1] === '&' ? 2 : 1; continue;
-    }
-    if (c === '<' || c === '>') {
-      // A file descriptor number glued to the operator (2>&1, 2>file) is not an argument.
-      if (word !== null && /^\d+$/.test(word)) word = null; else endWord();
-      if (s.startsWith('<<<', i)) { redirect = true; i += 3; continue; }
-      if (s.startsWith('<<', i)) {
-        let j = i + 2;
-        const strip = s[j] === '-';
-        if (strip) j++;
-        while (s[j] === ' ' || s[j] === '\t') j++;
-        const m = /^(['"]?)([^\s'"<>;&|()]+)\1/.exec(s.slice(j));
-        if (!m) throw new Unparseable('heredoc without a delimiter');
-        pending.push({ delim: m[2], strip, cmd: cur });
-        i = j + m[0].length; continue;
+    i = after;
+  };
+
+  /** Commands up to the end of the text, or to the `)` that closes a substitution or subshell. */
+  function list(closed) {
+    if (++depth > 40) fail('too deep');
+    let separator = '';
+    let groupEnded = false;
+    const cmds = [];
+    const pending = [];
+    let cur = null, word = null, redir = null, pipeFrom = null;
+    const cmd = () => {
+      if (!cur) {
+        cur = { words: [], redirs: [], heredocs: [], here: [], next: null, before: separator, after: '', sub: closed };
+        if (pipeFrom) { pipeFrom.next = cur; pipeFrom = null; }
       }
-      let j = i + 1;
-      if (s[j] === '&') {
-        j++;
-        if (/[\d-]/.test(s[j] ?? '')) { while (/[\d-]/.test(s[j] ?? '')) j++; i = j; continue; }
-      } else if (s[j] === '>' || s[j] === '|') j++;
-      redirect = true; word = null; i = j;
-      while (s[i] === ' ' || s[i] === '\t') i++;
-      word = ''; continue;
+      return cur;
+    };
+    const begin = () => (word ??= { text: '', start: i, end: i, dyn: false, quoted: false, holes: [], bare: '' });
+    const endWord = () => {
+      if (!word) return;
+      word.end = i;
+      if (/\{[^}]*,/.test(word.bare) || (/[*?[]/.test(word.bare) && !/^\[\[?$/.test(word.bare))) word.dyn = true;
+      if (redir) {
+        if (redir.op === '<<<') cmd().here.push(word);
+        else cmd().redirs.push({ ...redir, word });
+        redir = null;
+      } else cmd().words.push(word);
+      word = null;
+    };
+    const endCmd = (piped, by = '') => {
+      endWord();
+      if (redir) fail('redirection without a target');
+      if (cur) {
+        const first = cur.words[0];
+        const bare = first && !first.quoted ? first.text : '';
+        if (UNREADABLE_WORDS.has(bare)) fail(bare);
+        // The output of a whole group: not followed.
+        if (CLOSERS.has(bare) && (piped || cur.next || cur.words.length > 1 || cur.redirs.length || cur.here.length || cur.heredocs.length)) fail('group output');
+        if (cur.words.some(w => /^PATH=/.test(w.text)) || (bare === 'exec' && cur.words.length === 1)) fail('changed environment');
+        cmds.push(cur);
+        if (piped) pipeFrom = cur;
+        cur.after = by;
+      } else if (piped) fail('pipe without a command');
+      // A newline after `&&` does not end the chain.
+      if (cur || groupEnded) separator = by;
+      groupEnded = false;
+      cur = null;
+    };
+    for (;;) {
+      if (i >= s.length) {
+        if (closed) fail('open (');
+        endCmd(false);
+        if (pending.length) fail('open heredoc');
+        if (pipeFrom) fail('open pipe');
+        depth--;
+        return { cmds, comments };
+      }
+      const c = s[i];
+      if (c === '\\') {
+        if (s[i + 1] === '\n') { i += 2; continue; }
+        const w = begin(); w.quoted = true; w.text += s[i + 1] ?? ''; i += 2;
+      } else if (c === "'" || (c === '$' && s[i + 1] === "'")) {
+        const w = begin(); w.quoted = true;
+        if (c === '$') {
+          let k = i + 2;
+          while (k < s.length && s[k] !== "'") k += s[k] === '\\' ? 2 : 1;
+          if (k >= s.length) fail('open quote');
+          const body = s.slice(i + 2, k);
+          if (/\\[^'"\\nt]/.test(body)) w.dyn = true;
+          w.text += body.replace(/\\(.)/g, (_, x) => (x === 'n' ? '\n' : x === 't' ? '\t' : x));
+          i = k + 1;
+        } else {
+          const k = s.indexOf("'", i + 1);
+          if (k === -1) fail('open quote');
+          w.text += s.slice(i + 1, k); i = k + 1;
+        }
+      } else if (c === '"' || (c === '$' && s[i + 1] === '"')) {
+        const w = begin(); w.quoted = true;
+        i += c === '$' ? 2 : 1;
+        for (;;) {
+          if (i >= s.length) fail('open quote');
+          const d = s[i];
+          if (d === '"') { i++; break; }
+          if (d === '\\') {
+            const n = s[i + 1] ?? '';
+            if (n !== '\n') w.text += /["\\$`]/.test(n) ? n : `\\${n}`;
+            i += 2;
+          } else if (!((d === '$' || d === '`') && expansion(w))) { w.text += d; i++; }
+        }
+      } else if (c === '`' || c === '$') {
+        const w = begin();
+        if (!expansion(w)) { w.text += c; i++; }
+      } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i++; }
+      else if (c === '#' && !word) {
+        const nl = s.indexOf('\n', i);
+        const end = nl === -1 ? s.length : nl;
+        comments.push({ start: i, end }); i = end;
+      } else if (c === '\n') {
+        endWord();
+        if (cur || groupEnded) endCmd(false, '\n');
+        i++;
+        while (pending.length) { heredocBody(pending.shift()); if (s[i] === '\n') i++; }
+      } else if (c === ';') { endCmd(false, ';'); i++; }
+      else if (c === '&' && s[i + 1] !== '>') { const and = s[i + 1] === '&'; endCmd(false, and ? '&&' : '&'); i += and ? 2 : 1; }
+      else if (c === '|') {
+        const or = s[i + 1] === '|';
+        endCmd(!or, or ? '||' : '|'); i += or || s[i + 1] === '&' ? 2 : 1;
+      } else if (c === '(') {
+        if (word || cur || pipeFrom) fail('( in a command');
+        i++;
+        cmds.push(...list(true).cmds);
+        groupEnded = true;
+        if (/^[ \t]*(\|(?!\|)|\d*[<>]|&>)/.test(s.slice(i, i + 80))) fail('group output');
+      } else if (c === ')') {
+        if (!closed) fail('stray )');
+        endCmd(false);
+        if (pending.length || pipeFrom) fail('open command at )');
+        i++; depth--;
+        return { cmds, comments };
+      } else if (c === '<' || c === '>' || c === '&') {
+        if (s[i + 1] === '(') fail('process substitution');
+        let fd = '';
+        if (word && !word.quoted && /^\d+$/.test(word.text)) { fd = word.text; word = null; } else endWord();
+        const op = ['<<<', '<<-', '&>>', '<<', '&>', '>>', '>|', '>&', '<&', '<>', '<', '>'].find(o => s.startsWith(o, i));
+        i += op.length;
+        if (op === '<<' || op === '<<-') {
+          const m = /^[ \t]*(?:'([^'\n]+)'|"([^"\n$`\\]+)"|\\?([\w.-]+))(?=[\s;&|<>)]|$)/.exec(s.slice(i, i + 200));
+          if (!m) fail('heredoc delimiter');
+          const h = { delim: m[1] ?? m[2] ?? m[3], quoted: m[1] !== undefined || m[2] !== undefined || m[0].includes('\\'), strip: op === '<<-', text: '', holes: [], dyn: false };
+          i += m[0].length;
+          cmd().heredocs.push(h); pending.push(h);
+        } else redir = { op, fd };
+      } else { const w = begin(); w.text += c; w.bare += c; i++; }
     }
-    word = (word ?? '') + c; i++;
   }
-  endCmd(false);
-  if (pending.length) throw new Unparseable('unterminated heredoc');
-  return cmds;
+  return list(false);
 }
 
-const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const base = w => w.slice(w.lastIndexOf('/') + 1);
+// ── what is proven harmless ──
 
-/** The words of the program a simple command runs: assignments and wrappers (env, command, sudo, xargs…) peeled. */
-export function program(words) {
-  const w = [...words];
-  for (let guard = 0; guard < 8 && w.length; guard++) {
-    while (w.length && ASSIGN.test(w[0])) w.shift();
-    const head = base(w[0] ?? '');
-    if (head === 'env') {
-      w.shift();
-      while (w.length && (w[0].startsWith('-') || ASSIGN.test(w[0]))) {
-        const o = w.shift();
-        if (['-u', '--unset', '-C', '--chdir'].includes(o)) w.shift();
-        if (o === '-S' || o === '--split-string') w.unshift(...String(w.shift() ?? '').split(/\s+/).filter(Boolean));
-      }
-    } else if (['command', 'nohup', 'time', 'exec', 'builtin', 'nice'].includes(head)) {
-      w.shift();
-      while (w.length && /^-[a-z]+$/.test(w[0])) w.shift();
-    } else if (head === 'sudo' || head === 'doas') {
-      w.shift();
-      while (w.length && w[0].startsWith('-')) { const o = w.shift(); if (['-u', '-g', '-C', '-h', '-p', '-U'].includes(o)) w.shift(); }
-    } else if (head === 'xargs') {
-      w.shift();
-      while (w.length && w[0].startsWith('-')) { const o = w.shift(); if (/^-[IdEJLnPRsS]$|^--(delimiter|eof|max-args|max-lines|max-procs|replace|arg-file|max-chars|process-slot-var)$/.test(o)) w.shift(); }
-    } else break;
-  }
-  if (w.length) w[0] = base(w[0]);
-  return w;
+const SEARCH = new Set(['grep', 'egrep', 'fgrep', 'rg']);
+// Programs that only read their input and print: text piped into them stays text.
+const FILTERS = new Set([...SEARCH, 'cat', 'head', 'tail', 'wc', 'cut', 'tr', 'jq', 'sort', 'uniq', 'nl', 'column', 'sed', 'awk', 'tee']);
+// Programs that run no file: beside them, a saved text is not run.
+const INERT = new Set([...FILTERS, 'echo', 'printf', 'ls', 'cd', 'mkdir', 'touch', 'rm', 'true', 'false', ':', 'test', '[', 'pwd', 'date', 'diff', 'sleep', 'for', ...CLOSERS]);
+const INERT_GIT = new Set(['add', 'commit', 'status', 'diff', 'log', 'show', 'push', 'pull', 'fetch', 'checkout', 'switch', 'branch', 'rev-parse', 'stash', 'merge', 'tag', 'symbolic-ref', 'describe', 'ls-files', 'ls-remote', 'for-each-ref']);
+const INERT_GH = new Set(['pr', 'issue', 'api', 'run', 'release', 'repo', 'search', 'workflow']);
+const RUNS_A_PROGRAM = /^--(upload-pack|receive-pack|exec|ext|op|pre|hostname-bin|compress-program)/;
+// Files that git, GitHub or the next shell runs: hooks, workflows, dotfiles, anything in a dot directory of the home.
+const RUN_BY_OTHERS = /(^|\/)(\.git|\.github|\.husky|\.?git-?hooks|hooks)(\/|$)|(^|\/)\.[^/.][^/]*$|^(~|\/(Users|home)\/[^/]+|\/root)\/\./;
+// With one of these visible on the line, a harmless text can be run after all, or a program is not what its name says.
+const GIVE_UP = /\$_\b|\$\{_\b|\b(alias|exec|eval)\b|\bfunctions?\s*[\w[]|[\w-]\s*\(\)/;
+
+/** The words of a command after its keywords and assignments. */
+function body(cmd) {
+  let k = 0;
+  while (k < cmd.words.length && ((!cmd.words[k].quoted && LEADS.has(cmd.words[k].text)) || ASSIGN.test(cmd.words[k].text))) k++;
+  return cmd.words.slice(k);
+}
+const programOf = words => (words[0] && !words[0].dyn ? words[0].text.replace(/^\/(usr\/)?bin\//, '') : '');
+const hasAssignment = cmd => cmd.words.length > body(cmd).length && cmd.words.some(w => ASSIGN.test(w.text)) && ASSIGN.test(cmd.words[cmd.words.length - body(cmd).length - 1].text);
+
+/** Whether a sed or awk call only selects or rewrites lines: no file written, nothing run. */
+function onlyPrints(name, args) {
+  if (args.some(w => w.dyn)) return false;
+  const [script, ...rest] = positionals(args, new Set(name === 'awk' ? ['-F'] : []));
+  if (!script || rest.some(w => w.text.startsWith('-'))) return false;
+  if (name === 'awk') return !args.some(w => /^-[^F]/.test(w.text)) && !/[|>]|system|getline/.test(script.text);
+  return args.every(w => !w.text.startsWith('-') || /^-[nEru]+$/.test(w.text)) && /^((\d+|\$|\/[^/]*\/)(,(\d+|\$|\/[^/]*\/))?)?([pdq]|s\/[^/]*\/[^/]*\/[gp\d]*)$/.test(script.text);
 }
 
-/** The positional words of an argument list, skipping the values of the options named. */
-function positionals(args, valueOpts) {
-  const out = [];
-  for (let j = 0; j < args.length; j++) {
-    if (valueOpts.has(args[j])) { j++; continue; }
-    if (args[j] === '--') { out.push(...args.slice(j + 1)); break; }
-    if (!args[j].startsWith('-')) out.push(args[j]);
+/** `git [-C dir] [--no-pager] <sub>`; undefined with any other global option. */
+function plainGit(words) {
+  let k = 1;
+  while (words[k]?.text.startsWith('-')) {
+    if (words[k].text === '-C') k += 2;
+    else if (words[k].text === '--no-pager' || words[k].text === '-P') k++;
+    else return undefined;
+  }
+  return words[k] && !words[k].dyn ? { sub: words[k].text, args: words.slice(k + 1) } : undefined;
+}
+
+/** `gh [-R repo] <group> [-R repo] <sub>` and the other words. */
+function ghCall(words) {
+  const names = [];
+  let k = 1;
+  for (; k < words.length && names.length < 2; k++) {
+    const t = words[k].text;
+    if (t === '-R' || t === '--repo') k++;
+    else if (!t.startsWith('-')) { names.push(words[k]); if (t === 'api') { k++; break; } }
+  }
+  return { group: names[0], sub: names[1], args: words.slice(k) };
+}
+
+function allCommands(line, out = []) {
+  for (const c of line.cmds) {
+    out.push(c);
+    for (const w of [...c.words, ...c.here, ...c.redirs.map(r => r.word), ...c.heredocs]) for (const h of w.holes) if (h.line) allCommands(h.line, out);
   }
   return out;
 }
 
-// ── what each program does ──
+function isInert(cmd) {
+  const words = body(cmd);
+  if (words.length === 0) return true;
+  const name = programOf(words);
+  if (name === 'cd' && words.some(w => w.dyn || RUN_BY_OTHERS.test(w.text) || /^(~|\/(Users|home)\/[^/]+)\/?$/.test(w.text))) return false;
+  if (words.some(w => RUNS_A_PROGRAM.test(w.text)) || (/^(git|gh)$/.test(name) && hasAssignment(cmd))) return false;
+  if (name === 'sed' || name === 'awk') return onlyPrints(name, words.slice(1));
+  if (name === 'git') return INERT_GIT.has(plainGit(words)?.sub);
+  if (name === 'gh') { const { group } = ghCall(words); return !!group && !group.dyn && INERT_GH.has(group.text); }
+  return INERT.has(name);
+}
 
+/** The values of the options named (`-m x`, `-mx`, `-am x`, `--message x`, `--message=x`). */
+function optionValues(args, long, short) {
+  const out = [];
+  const cluster = new RegExp(`^-[a-zA-Z]*[${short}]`);
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text;
+    if (t === '--') break;
+    if (long.includes(t)) { if (args[++k]) out.push(args[k]); }
+    else if (long.some(l => t.startsWith(`${l}=`))) out.push(args[k]);
+    else if (short && !t.startsWith('--') && cluster.test(t)) {
+      if (t.length === cluster.exec(t)[0].length) { if (args[++k]) out.push(args[k]); } else out.push(args[k]);
+    }
+  }
+  return out;
+}
+const readsStdin = (args, long, short) => optionValues(args, long, short).some(w => /^(-|-[a-zA-Z]*F-|--[a-z-]+=-)$/.test(w.text));
+
+/** The words of a command that are only text, and whether its heredoc and here-string are; its output is judged apart. */
+function textOf(cmd) {
+  let words = body(cmd);
+  // `xargs grep …` is a grep with more files.
+  if (programOf(words) === 'xargs') {
+    const k = words.findIndex((w, n) => n > 0 && !/^-(0|r|[nP]\d*)$/.test(w.text));
+    if (SEARCH.has(words[k]?.text)) words = words.slice(k);
+  }
+  const name = programOf(words);
+  const args = words.slice(1);
+  const none = { words: [], stdin: false };
+  if (name === 'echo') return { words: args, stdin: false };
+  if (name === 'printf') return args[0]?.text.startsWith('-v') || args[0]?.dyn ? none : { words: args, stdin: false };
+  if (SEARCH.has(name)) return args.some(w => /^--(pre|hostname-bin)/.test(w.text)) ? none : { words: args, stdin: true };
+  if (name === 'sed' || name === 'awk') return onlyPrints(name, args) ? { words: args, stdin: true } : none;
+  if (FILTERS.has(name)) return { words: [], stdin: true };
+  if (/^(git|gh)$/.test(name) && hasAssignment(cmd)) return none;
+  if (name === 'git') {
+    const git = plainGit(words);
+    if (!git) return none;
+    if (['log', 'show', 'diff', 'grep', 'shortlog'].includes(git.sub))
+      return git.args.some(w => /^--(ou|ext|op)|^-[a-zA-Z]*O/.test(w.text)) ? none : { words: git.args, stdin: false };
+    if (['commit', 'merge', 'tag'].includes(git.sub)) {
+      // An editor gets the message as a file.
+      if (git.args.some(w => /^--edit$|^-[a-zA-Z]*e/.test(w.text))) return none;
+      const message = optionValues(git.args, ['--message'], 'm');
+      // A bare `git tag` lists; `git tag --help` prints.
+      const lists = git.sub === 'tag' && (git.args.length === 0 || (git.args.length === 1 && git.args[0].text === '--help'));
+      return { words: lists ? words : message, stdin: readsStdin(git.args, ['--file'], 'F') };
+    }
+    return none;
+  }
+  if (name === 'npm') return words.length === 3 && words[2].text === '--help' ? { words, stdin: false } : none;
+  if (name === 'gh') {
+    const { group, sub, args: rest } = ghCall(words);
+    if (!group || group.dyn || sub?.dyn) return none;
+    if (group.text === 'search') return { words: rest, stdin: false };
+    if (group.text === 'release') return words.length === 4 && words[3].text === '--help' ? { words, stdin: false } : none;
+    if (group.text === 'pr' || group.text === 'issue') {
+      if (sub?.text === 'list') return { words: optionValues(rest, ['--search'], 'S'), stdin: false };
+      if (!['create', 'edit', 'comment', 'review', 'merge', 'close'].includes(sub?.text)) return none;
+      return { words: optionValues(rest, ['--body', '--title', '--subject', '--comment'], 'bt'), stdin: readsStdin(rest, ['--body-file'], 'F') };
+    }
+    if (group.text === 'api') {
+      const { endpoint } = apiCall(rest);
+      if (!endpoint || endpoint.dyn || !/^\/?repos\/[^/]+\/[^/]+\/(issues|pulls)(\/|$)/.test(endpoint.text)) return none;
+      return { words: optionValues(rest, ['--field', '--raw-field'], 'fF').filter(w => /^(-[fF]|--(raw-)?field=)?(body|title)=/.test(w.text)), stdin: readsStdin(rest, ['--input'], '') };
+    }
+  }
+  return none;
+}
+
+/**
+ * The stretches of the line that are only text, as [start, end], and the word objects they cover.
+ * `line` is the result of read().
+ */
+function harmlessSpans(line) {
+  const spans = line.comments.map(c => [c.start, c.end]);
+  const covered = new Set();
+  const every = allCommands(line);
+  const inert = every.every(isInert);
+  const editor = every.some(c => c.words.some(w => /^\w*EDITOR=/.test(w.text)));
+  const savedTo = w => !w.dyn && (/^\/dev\/(null|stdout|stderr)$/.test(w.text) || (inert && !/^\/dev\//.test(w.text) && !RUN_BY_OTHERS.test(w.text)));
+  const savedOnly = r => {
+    if (r.op === '<' || r.op === '<&') return true;
+    return r.op !== '<>' && ((r.op === '>&' && /^([12]|-)$/.test(r.word.text)) || savedTo(r.word));
+  };
+  const isFilter = cmd => {
+    const words = cmd.words;
+    const name = programOf(words);
+    if (!FILTERS.has(name)) return false;
+    if (name === 'sed' || name === 'awk') return onlyPrints(name, words.slice(1));
+    if (name === 'tee') return words.slice(1).every(w => w.text === '-a' || savedTo(w));
+    if (name === 'uniq' || name === 'sort') return words.slice(1).every(w => /^-[a-zA-Z0-9,.]+$/.test(w.text) && !/o/.test(w.text));
+    return !(SEARCH.has(name) && textOf(cmd).words.length === 0);
+  };
+  // grep -c, -l and -q print a count, file names or nothing, never what they look for.
+  const printsNoText = cmd => { const words = body(cmd); return SEARCH.has(programOf(words)) && words.slice(1).some(w => /^-[rRnihwsvEFPHoaI]*[clq]/.test(w.text)); };
+  const outputStaysText = (cmd, context) => printsNoText(cmd) || (cmd.redirs.every(savedOnly) && (cmd.next ? isFilter(cmd.next) && outputStaysText(cmd.next, context) : context));
+  const cover = (item, isText, compared = false) => {
+    let at = item.start;
+    for (const h of item.holes) {
+      if (isText) spans.push([at, h.start]);
+      at = h.end;
+      if (h.line) visit(h.line, isText || compared);
+    }
+    if (isText) { spans.push([at, item.end]); covered.add(item); }
+  };
+  const visit = (l, context) => {
+    for (const cmd of l.cmds) {
+      const safe = outputStaysText(cmd, context);
+      const text = safe && !(editor && programOf(body(cmd)) === 'git') ? textOf(cmd) : { words: [], stdin: false };
+      // `[ -n "$(grep …)" ]` compares the output and does not run it.
+      const compares = /^(\[|test)$/.test(programOf(body(cmd)));
+      const only = new Set(text.words);
+      for (const w of cmd.words) cover(w, only.has(w), compares);
+      for (const r of cmd.redirs) cover(r.word, false);
+      for (const h of [...cmd.heredocs, ...cmd.here]) cover(h, text.stdin);
+    }
+  };
+  visit(line, true);
+  return { spans, covered };
+}
+
+function blank(s, spans) {
+  let out = '';
+  let at = 0;
+  for (const [from, to] of spans.filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0])) {
+    if (from < at) continue;
+    out += s.slice(at, from) + '_'.repeat(to - from);
+    at = to;
+  }
+  return out + s.slice(at);
+}
+
+// ── b. the catches: what the words of a command run ──
+
+const RELEASE_NAME = /publish|release|deploy/i;
+const VERSION_TAG = /^v?\d+\.\d+(\.\d+)*([-+.][\w.+-]*)?$|^v\d+$|^[^/]*[-_]v?\d+\.\d+\.\d+([-+][\w.+-]*)?$|@v?\d+\.\d+/;
+const joined = words => words.map(w => w.text).join(' ');
+
+/** A script or file named for a release (`release`, `ci:publish`, `publish.sh`), not for a part of it (`release:notes`). */
+function namesRelease(name) {
+  const parts = name.toLowerCase().split(/[:_.\-/]/);
+  return parts.some(p => /^(release|publish|deploy)$/.test(p)) && !parts.some(p => /^(notes|dry|dryrun|check|test|spec|preview|changelog|lint|guard|status|validate)$/.test(p));
+}
+
+function positionals(args, valueOpts) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text;
+    if (t === '--') { out.push(...args.slice(k + 1)); break; }
+    if (valueOpts.has(t)) k++;
+    else if (!t.startsWith('-')) out.push(args[k]);
+  }
+  return out;
+}
+const flagsOf = (args, valueOpts) => args.filter((w, k) => w.text.startsWith('-') && !valueOpts.has(args[k - 1]?.text));
+
+const GIT_VALUES = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
+const TAG_VALUES = new Set(['-m', '-am', '--message', '-F', '--file', '-u', '--local-user', '--cleanup', '--format', '--sort', '--contains', '--no-contains', '--points-at', '--merged', '--no-merged', '--trailer']);
 const TAG_READ = /^(-l|--list|-v|--verify|-d|--delete|--contains|--no-contains|--points-at|--merged|--no-merged)(=|$)|^-n\d*$|^-[lvd]+n?\d*$/;
-const TAG_VALUES = new Set(['-m', '--message', '-F', '--file', '-u', '--local-user', '--cleanup', '--format', '--sort', '--color', '--column', '--contains', '--no-contains', '--points-at', '--merged', '--no-merged']);
 const PUSH_VALUES = new Set(['--repo', '-o', '--push-option', '--receive-pack', '--exec']);
+const CURRENT_BRANCH = /^\$\(\s*git (branch --show-current|rev-parse --abbrev-ref HEAD|symbolic-ref --short HEAD)\s*\)$/;
 
-function gitAction(args) {
-  let i = 0;
-  while (i < args.length && args[i].startsWith('-')) {
-    i += ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].includes(args[i]) ? 2 : 1;
+const PUSH_HINT = 'To push a branch without this question, name it HEAD or "refs/heads/$BRANCH".';
+
+/**
+ * Fills in the variables of the words of line.cmds[at] whose value the line itself proves: `B=fix/x; … "$B"`,
+ * `B=$(git branch --show-current) && … "$B"`, or `git checkout -b "$B" && … "$B"`. Anything that could give the
+ * variable another value leaves the word as it is, and a variable then asks.
+ */
+function variableFiller(line, visible, src) {
+  const risky = /\b(eval|source|trap|alias|functions?|IFS)\b|[\w-]\s*\(\)|(^|[;&|\n])\s*\.\s/.test(visible) || allCommands(line).some(c => {
+    const words = body(c);
+    return words[0]?.dyn || (/^(read|printf|export|declare|typeset|local|readonly|mapfile|readarray|unset|let|getopts)$/.test(programOf(words)) &&
+      (programOf(words) !== 'printf' || words[1]?.text.startsWith('-v')) && words.slice(1).some(w => w.dyn));
+  });
+  if (risky) return () => w => w;
+  let open = 0;
+  const top = line.cmds.map(c => {
+    for (const w of c.words) {
+      if (w.quoted || !(LEADS.has(w.text) || w.text === 'for')) break;
+      if (/^(if|while|until|for|\{)$/.test(w.text)) open++;
+    }
+    const isTop = open === 0 && !c.sub;
+    if (c.words[0] && !c.words[0].quoted && CLOSERS.has(c.words[0].text)) open--;
+    return isTop;
+  });
+  const chained = (from, to) => { for (let k = from + 1; k <= to; k++) if (!top[k] || line.cmds[k].before !== '&&') return false; return true; };
+  /** Where the name stands on the line other than as $NAME or ${NAME}. */
+  const named = name => (new RegExp(`\\$\\{${name}[^}\\w]`).test(visible) ? undefined : [...visible.matchAll(new RegExp(`(?<![\\w$]|\\$\\{)${name}(?!\\w)`, 'g'))].map(m => m.index));
+
+  const valueOf = (name, at, quoted) => {
+    const places = named(name);
+    if (!places) return undefined;
+    for (let k = 0; k < at; k++) {
+      const c = line.cmds[k];
+      if (!top[k] || c.before === '|' || c.after === '|' || c.after === '&') continue;
+      const words = body(c);
+      const git = programOf(words) === 'git' ? plainGit(words) : undefined;
+      const makes = (git?.sub === 'checkout' && /^-[bB]$/.test(git.args[0]?.text ?? '')) || (git?.sub === 'switch' && /^-[cC]$/.test(git.args[0]?.text ?? ''));
+      if (makes && src.slice(git.args[1]?.start, git.args[1]?.end) === `"$${name}"` && chained(k, at) && places.every(p => p < c.words[0].start)) return 'HEAD';
+      if (words.length || c.before === '||' || c.after === '||' || c.redirs.length || places.length !== 1) continue;
+      const w = c.words.find(x => x.text.startsWith(`${name}=`));
+      if (!w) continue;
+      const value = w.text.slice(name.length + 1);
+      const isBranch = value === '$_' && w.holes.length === 1 && CURRENT_BRANCH.test(src.slice(w.holes[0].start, w.holes[0].end));
+      if (c.before === '&&' && !chained(k, at) && !(isBranch && quoted)) continue;
+      if (isBranch) return 'HEAD';
+      if (!w.dyn && /^[\w./-]+$/.test(value)) return value;
+    }
+    return undefined;
+  };
+  return at => w => {
+    if (!w.dyn) return w;
+    const raw = src.slice(w.start, w.end).replace(/"/g, '');
+    if (/['\\`*?[]|\$\(/.test(raw)) return w;
+    let known = true;
+    const text = raw.replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, a, b) => valueOf(a ?? b, at, w.quoted) ?? ((known = false), ''));
+    return known && !text.includes('$') ? { ...w, text, dyn: false, holes: [] } : w;
+  };
+}
+
+function gitAction(args, src) {
+  let k = 0;
+  while (args[k]?.text.startsWith('-')) {
+    if (args[k].text === '-c' && /^(push\.followtags|alias\.|remote\..*\.push)/i.test(args[k + 1]?.text ?? '')) return { action: 'git with a tag-pushing or alias setting', args: '' };
+    k += GIT_VALUES.has(args[k].text) ? 2 : 1;
   }
-  const sub = args[i], rest = args.slice(i + 1);
-  if (sub === 'tag') {
-    if (rest.some(a => TAG_READ.test(a))) return null;
+  const sub = args[k];
+  if (!sub) return null;
+  if (sub.dyn) return { action: 'git with a variable command', args: '' };
+  const rest = args.slice(k + 1);
+  if (sub.text === 'tag') {
+    if (flagsOf(rest, TAG_VALUES).some(w => TAG_READ.test(w.text))) return null;
     const names = positionals(rest, TAG_VALUES);
-    return names.length ? { action: 'git tag', args: names.join(' ') } : null;
+    return names.length ? { action: 'git tag', args: joined(names) } : null;
   }
-  if (sub === 'push') {
-    if (rest.some(a => /^(--tags|--follow-tags|--mirror)$/.test(a))) return { action: 'git push (tags)', args: rest.join(' ') };
-    const refspecs = positionals(rest, PUSH_VALUES).slice(1);
-    if (refspecs[0] === 'tag' && refspecs[1]) return { action: 'git push (tag)', args: refspecs.slice(1).join(' ') };
-    const tagged = refspecs.filter(r => {
-      const [src, dst = src] = r.replace(/^\+/, '').split(':');
-      return src.startsWith('refs/tags/') || dst.startsWith('refs/tags/') || VERSION_NAME.test(dst);
-    });
-    return tagged.length ? { action: 'git push (tag)', args: tagged.join(' ') } : null;
+  if (sub.text === 'update-ref') return rest.some(w => w.dyn || w.text === '--stdin' || /^refs\/tags\//.test(w.text)) ? { action: 'git update-ref (tag)', args: joined(rest) } : null;
+  if (sub.text === 'fetch') return rest.some(w => w.text === '.') && rest.some(w => /:(refs\/)?tags\//.test(w.text)) ? { action: 'git fetch into a tag', args: joined(rest) } : null;
+  if (sub.text !== 'push') return null;
+  // git accepts shortened long options: --tag, --follow-tag, --mir.
+  if (rest.some(w => /^--(tags?|fol[a-z-]*|mir[a-z]*)$/.test(w.text))) return { action: 'git push (tags)', args: joined(rest) };
+  const named = positionals(rest, PUSH_VALUES);
+  if (named[0]?.dyn && !named[0].quoted) return { action: 'git push with variable arguments', args: '', hint: PUSH_HINT };
+  const refs = rest.some(w => /^--repo(=|$)/.test(w.text)) ? named : named.slice(1);
+  if (refs[0]?.text === 'tag' && refs[1]) return { action: 'git push (tag)', args: joined(refs.slice(1)) };
+  const tags = refs.filter(w => {
+    const [from, to = from] = w.text.replace(/^\+/, '').split(':');
+    if (/^(refs\/)?tags\/|^refs\/\*/.test(from) || /^(refs\/)?tags\/|^refs\/\*/.test(to) || VERSION_TAG.test(to)) return true;
+    if (/[*?[]/.test(to) && !/^refs\/heads\//.test(to)) return true;
+    if (!w.dyn || /^refs\/heads\//.test(to)) return false;
+    if (w.text.includes(':') && !/[$*?[{]/.test(to)) return false;
+    // The current branch, asked of git itself, is a branch.
+    const hole = w.holes.length === 1 ? src.slice(w.holes[0].start, w.holes[0].end) : '';
+    return !(to === '$_' && CURRENT_BRANCH.test(hole));
+  });
+  return tags.length ? { action: 'git push (tag)', args: joined(tags), hint: tags.every(w => w.dyn) ? PUSH_HINT : undefined } : null;
+}
+
+const NPM_VALUES = new Set(['--prefix', '-C', '--dir', '--cwd', '--workspace', '-w', '--filter', '-F', '--registry', '--userconfig', '--globalconfig', '--cache', '--otp', '--access', '--tag', '--loglevel', '--scope', '--message', '-m', '--preid', '--provenance-file', '--script-shell', '--before']);
+const NPM_FLAGS = /^(--(silent|dry-run|json|yes|global|workspaces|verbose|recursive|quiet|parallel|no-.*|.*=.*)|-[sygrdqpA]|-ws)$/;
+const RELEASE_TOOLS = new Set(['np', 'semantic-release', 'release-it', 'standard-version']);
+const BUMP = /^(major|minor|patch|premajor|preminor|prepatch|prerelease|from-git)$/;
+
+function isDryRun(args) {
+  let dry = false;
+  for (let k = 0; k < args.length && args[k].text !== '--'; k++) {
+    const t = args[k].text;
+    if (t === '--dry-run') dry = args[k + 1]?.text !== 'false';
+    else if (/^--dry-run=/.test(t)) dry = t === '--dry-run=true';
+    else if (t === '--no-dry-run') dry = false;
+  }
+  return dry;
+}
+
+function npmAction(tool, args) {
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text;
+    if (NPM_VALUES.has(t)) { k++; continue; }
+    if (t.startsWith('-')) continue;
+    const found = npmCommand(tool, args[k], args.slice(k + 1), args);
+    if (found) return found;
+    // After an option this list does not know, the word may be its value: look at the next one too.
+    const before = args[k - 1]?.text ?? '';
+    if (!before.startsWith('-') || NPM_FLAGS.test(before)) return null;
   }
   return null;
 }
 
-const NPM_GLOBAL_VALUES = new Set(['--prefix', '-C', '--dir', '--workspace', '-w', '--filter', '--registry', '--userconfig', '--cache', '--cwd']);
-
-function npmLike(tool, args) {
-  let i = 0;
-  while (i < args.length && args[i].startsWith('-')) i += NPM_GLOBAL_VALUES.has(args[i]) ? 2 : 1;
-  let sub = args[i];
-  let rest = args.slice(i + 1);
-  if (tool === 'yarn' && sub === 'npm') { sub = rest[0]; rest = rest.slice(1); }
-  const named = positionals(rest, NPM_GLOBAL_VALUES);
-  const say = action => ({ action, args: rest.join(' ') });
-  if (sub === 'publish') return rest.includes('--dry-run') ? null : say(`${tool} publish`);
-  if (tool === 'bun') return null;
-  if (sub === 'version' && (named.length || (tool === 'yarn' && rest.some(a => /^--(new-version|major|minor|patch|premajor|preminor|prepatch|prerelease)\b/.test(a))))) return say(`${tool} version`);
-  if ((sub === 'dist-tag' || sub === 'dist-tags') && /^(add|rm|set)$/.test(named[0] ?? '')) return say(`${tool} dist-tag ${named[0]}`);
-  if (sub === 'unpublish' || sub === 'deprecate' || sub === 'undeprecate') return say(`${tool} ${sub}`);
-  if ((sub === 'run' || sub === 'run-script') && /^(release|publish)([:-]|$)/.test(named[0] ?? '')) return say(`${tool} run ${named[0]}`);
-  return null;
+function npmCommand(tool, word, rest, all) {
+  if (word.dyn) return { action: `${tool} with a variable command`, args: '' };
+  const sub = word.text;
+  const named = positionals(rest, NPM_VALUES);
+  const say = (what, extra) => ({ action: `${tool} ${what}`, args: joined(rest), ...extra });
+  const short = (full, min) => sub.length >= min && full.startsWith(sub);
+  if (short('publish', 3)) return isDryRun(all) ? null : say('publish');
+  if (tool === 'yarn' && sub === 'npm') return npmAction(tool, rest);
+  if (tool === 'yarn' && sub === 'workspace') return npmAction(tool, rest.slice(1));
+  if (tool === 'yarn' && sub === 'workspaces' && named[0]?.text === 'foreach') return npmAction(tool, rest.slice(rest.indexOf(named[0]) + 1));
+  if (tool === 'bun' && sub === 'pm') return named[0]?.text === 'version' ? npmCommand('npm', named[0], rest.slice(rest.indexOf(named[0]) + 1), all) : null;
+  if (tool !== 'bun' && (short('version', 3) || sub === 'verison')) {
+    const flag = tool === 'yarn' ? rest.map(w => /^--(new-version|major|minor|patch|pre\w+)\b/.exec(w.text)?.[1]).find(Boolean) : undefined;
+    return named.length || flag ? say('version', { bump: named.find(w => BUMP.test(w.text))?.text ?? flag }) : null;
+  }
+  if (short('dist-tags', 5)) return named[0] && (named[0].dyn || /^(add|rm|set|remove)$/.test(named[0].text)) ? say('dist-tag') : null;
+  if (short('unpublish', 4) || short('deprecate', 3) || short('undeprecate', 4)) return say(sub);
+  // Like an edit of package.json: only a patch number past 9 matters.
+  if (sub === 'pkg' && named[0]?.text === 'set') return rest.some(w => /^version=/.test(w.text)) ? say('pkg set', { onlyVersion: true }) : null;
+  if (/^(run|run-script|rum|urn)$/.test(sub)) return named[0] && (named[0].dyn || namesRelease(named[0].text)) ? say(`run ${named[0].text}`) : null;
+  return tool !== 'npm' && namesRelease(sub) ? say(sub) : null;
 }
 
 const API_VALUES = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview', '--hostname']);
 
-/** `gh api`: the endpoint, the method it really uses (a field without -X makes it a POST), the fields. */
-export function ghApiCall(args) {
-  let method, endpoint, hasBody = false;
+/** `gh api`: the endpoint word, the method it really uses (a field without -X makes it a POST), its fields. */
+export function apiCall(args) {
+  let method, endpoint, writes = false;
   const fields = [];
-  for (let j = 0; j < args.length; j++) {
-    const a = args[j];
-    if (a === '-X' || a === '--method') { method = args[++j]; continue; }
-    if (/^-X./.test(a)) { method = a.slice(2); continue; }
-    if (a.startsWith('--method=')) { method = a.slice(9); continue; }
-    if (a === '-f' || a === '-F' || a === '--field' || a === '--raw-field') { fields.push(args[++j] ?? ''); hasBody = true; continue; }
-    if (/^-[fF]./.test(a)) { fields.push(a.slice(2)); hasBody = true; continue; }
-    if (/^--(raw-)?field=/.test(a)) { fields.push(a.slice(a.indexOf('=') + 1)); hasBody = true; continue; }
-    if (a === '--input') { j++; hasBody = true; continue; }
-    if (a.startsWith('--input=')) { hasBody = true; continue; }
-    if (API_VALUES.has(a)) { j++; continue; }
-    if (a.startsWith('-')) continue;
-    endpoint ??= a;
-  }
-  return { method: String(method ?? (hasBody ? 'POST' : 'GET')).toUpperCase(), endpoint: endpoint ?? '', fields, hasBody };
-}
-
-const REPO = '^repos/[^/]+/[^/]+/';
-const WORKFLOW_VALUES = new Set(['-f', '--raw-field', '-F', '--field', '-R', '--repo', '-r', '--ref', '--json']);
-
-function ghAction(args) {
-  const [group, sub] = args;
-  if (group === 'release' && /^(create|edit|upload|delete|delete-asset)$/.test(sub ?? '')) return { action: `gh release ${sub}`, args: args.slice(2).join(' ') };
-  if (group === 'workflow' && sub === 'run') {
-    const name = positionals(args.slice(2), WORKFLOW_VALUES)[0];
-    return name === undefined || WORKFLOW_RELEASE.test(name) ? { action: 'gh workflow run (release)', args: args.slice(2).join(' ') } : null;
-  }
-  if (group !== 'api') return null;
-  const { method, endpoint, fields, hasBody } = ghApiCall(args.slice(1));
-  const path = endpoint.replace(/^https?:\/\/[^/]+\//, '').replace(/^\//, '').replace(/\?.*$/, '');
-  const say = (detail = fields.join(' ')) => ({ action: `gh api ${method} ${path}`, args: detail });
-  if (path === 'graphql') {
-    const q = fields.join('\n');
-    return /\bmutation\b/.test(q) && /\b(createRef|updateRefs?|deleteRef|createRelease|updateRelease|deleteRelease)\b/.test(q) ? { action: 'gh api graphql (ref mutation)', args: q } : null;
-  }
-  if (method === 'GET' || method === 'HEAD') return null;
-  if (new RegExp(`${REPO}releases(/|$)`).test(path)) return say();
-  if (new RegExp(`${REPO}git/tags/?$`).test(path)) return say();
-  if (new RegExp(`${REPO}git/refs/tags(/|$)`).test(path)) return say(path.replace(/^.*\/git\/refs\/tags\/?/, ''));
-  if (new RegExp(`${REPO}git/refs/?$`).test(path)) {
-    const ref = fields.find(f => /^ref=/.test(f));
-    // A ref write whose name is not on the line (a body from --input) may be a tag: ask.
-    if (ref ? /^ref=refs\/tags\//.test(ref) : hasBody) return say(ref ? ref.slice(4) : '');
-    return null;
-  }
-  if (new RegExp(`${REPO}actions/workflows/[^/]+/dispatches/?$`).test(path) && WORKFLOW_RELEASE.test(path)) return say();
-  return null;
-}
-
-/** The release action a simple command runs, or null; `inner` receives the command strings it hands a nested shell. */
-function actionOf(words, inner) {
-  const [cmd, ...args] = program(words);
-  if (cmd === undefined) return null;
-  if (SHELLS.has(cmd)) {
-    const ci = args.findIndex(a => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
-    if (ci >= 0 && args[ci + 1] !== undefined) inner.push(args[ci + 1]);
-    return null;
-  }
-  if (cmd === 'eval') { inner.push(args.join(' ')); return null; }
-  if (cmd === 'git') return gitAction(args);
-  if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') return npmLike(cmd, args);
-  if (cmd === 'gh') return ghAction(args);
-  return null;
-}
-
-/** A shell that reads its script from stdin: `bash`, `sh -s`, `bash -` (no -c, no script file). */
-function readsStdin(words) {
-  const [cmd, ...args] = program(words);
-  if (!SHELLS.has(cmd ?? '')) return false;
-  if (args.some(a => /^-[A-Za-z]*c[A-Za-z]*$/.test(a))) return false;
-  return args.every(a => a.startsWith('-')) || args.includes('-s') || args.includes('-');
-}
-
-// The pre-parser patterns, for a line the parser cannot split: erring toward asking.
-function fallbackActions(command) {
-  const found = [];
-  for (const seg of String(command).split(/&&|\|\||;|\||\n/)) {
-    const s = seg.trim();
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text;
     let m;
-    if ((m = s.match(/\bgit\s+tag\s+(?!-l\b|--list\b|-d\b|--delete\b|-v\b|--verify\b|-n)(\S.*)$/))) found.push({ action: 'git tag', args: m[1] });
-    else if ((m = s.match(/\bgit\s+push\b(.*)$/)) && (/--tags\b|--follow-tags\b|refs\/tags\//.test(m[1]) || versionsIn(m[1]).length)) found.push({ action: 'git push (tag)', args: m[1] });
-    else if ((m = s.match(/\b(npm|pnpm|yarn|bun)\s+(publish|version\s+\S|dist-tags?\s+(add|rm|set)|unpublish|deprecate)(.*)$/))) found.push({ action: `${m[1]} ${m[2].split(/\s/)[0]}`, args: m[0] });
-    else if ((m = s.match(/\bgh\s+release\s+(create|edit|upload|delete)\b(.*)$/))) found.push({ action: `gh release ${m[1]}`, args: m[2] });
-    else if ((m = s.match(/\bgh\s+workflow\s+run\b(.*)$/)) && WORKFLOW_RELEASE.test(m[1])) found.push({ action: 'gh workflow run (release)', args: m[1] });
-    else if ((m = s.match(/\bgh\s+api\b(.*)$/)) && /releases|git\/(refs|tags)/.test(m[1]) && !/(-X|--method)[\s=]*GET\b/i.test(m[1]) &&
-      /(-X|--method)[\s=]*(POST|PATCH|PUT|DELETE)\b|\s-[fF]|--(raw-)?field\b|--input\b/i.test(m[1])) found.push({ action: 'gh api (write)', args: m[1] });
+    if (API_VALUES.has(t)) k++;
+    else if ((m = /^(?:-i*X|--method)=?(.*)$/.exec(t))) method = m[1] || args[++k]?.text || '$';
+    else if ((m = /^(?:-i*[fF]|--(?:raw-)?field(?:=|$))(.*)$/.exec(t))) { writes = true; const w = m[1] ? { ...args[k], text: m[1].replace(/^=/, '') } : args[++k]; if (w) fields.push(w); }
+    else if (/^--input(=|$)/.test(t)) { writes = true; if (t === '--input') k++; }
+    else if (!t.startsWith('-')) endpoint ??= args[k];
   }
+  method = (method ?? (writes ? 'POST' : 'GET')).toUpperCase();
+  return { method, endpoint, fields, writes };
+}
+
+const REF_MUTATION = /\b(createRef|updateRefs?|deleteRef|createRelease|updateRelease|deleteRelease)\b/;
+const OTHER_RESOURCE = /\/(issues|pulls|comments|contents|labels|milestones|statuses|check-runs|merges|branches|collaborators|hooks|reactions|reviews|commits)(\/|$)/;
+
+/** A write to releases, tags, refs or a release workflow at a GitHub API path; `fields` may be unknown. */
+function apiWrite(method, path, dyn, fields, say) {
+  if (/\/releases\/generate-notes$/.test(path)) return null;
+  if (/(^|\/)releases(\/|$)/.test(path) || /\/git\/tags\/?$/.test(path)) return say(method === 'DELETE' ? '' : joined(fields));
+  if (/\/git\/refs\/heads\//.test(path)) return null;
+  if (/\/git\/refs\/?$/.test(path)) {
+    const ref = fields.find(w => /^ref=/.test(w.text));
+    return ref && !ref.dyn && /^ref=refs\/heads\//.test(ref.text) ? null : say(ref ? ref.text.slice(4) : '');
+  }
+  if (/\/git\/refs\//.test(path)) return say(method === 'DELETE' ? '' : path.replace(/^.*\/refs\/(tags\/)?/, ''));
+  const workflow = /\/actions\/workflows\/([^/]+)\/dispatches\/?$/.exec(path);
+  if (workflow) return RELEASE_NAME.test(workflow[1]) || /^\d+$|\$/.test(workflow[1]) ? say('') : null;
+  return dyn && !OTHER_RESOURCE.test(path) ? say('') : null;
+}
+
+function ghAction(words) {
+  const { group, sub, args } = ghCall(words);
+  if (!group) return null;
+  if (group.dyn || (sub?.dyn && /^(release|workflow)$/.test(group.text))) return { action: 'gh with a variable command', args: '' };
+  if (group.text === 'release' && /^(create|new|edit|upload|delete|delete-asset)$/.test(sub?.text ?? '')) return { action: `gh release ${sub.text}`, args: joined(args) };
+  if (group.text === 'workflow' && sub?.text === 'run') {
+    const name = positionals(args, new Set(['-f', '--raw-field', '-F', '--field', '-R', '--repo', '-r', '--ref']))[0];
+    return !name || name.dyn || /^\d+$/.test(name.text) || RELEASE_NAME.test(name.text) ? { action: 'gh workflow run (release)', args: joined(args) } : null;
+  }
+  if (group.text !== 'api') return null;
+  const { method, endpoint, fields, writes } = apiCall(args);
+  const path = (endpoint?.text ?? '').replace(/^https?:\/\/[^/]+\//, '').replace(/^\//, '').replace(/\?.*$/, '');
+  const say = detail => ({ action: `gh api ${method} ${path}`, args: detail });
+  if (path === 'graphql') {
+    const query = fields.find(w => /^query=/.test(w.text));
+    if (!query) return writes ? say('') : null;
+    return /^query=(@|\$\w*$)/.test(query.text) || (/\bmutation\b/.test(query.text) && REF_MUTATION.test(query.text)) ? say('') : null;
+  }
+  return method === 'GET' || method === 'HEAD' ? null : apiWrite(method, path, !!endpoint?.dyn, fields, say);
+}
+
+function curlAction(args) {
+  const all = joined(args);
+  const url = args.find(w => /api\.github\.com|registry\.npmjs\.org/.test(w.text));
+  const method = /(?:^|\s)(?:-[a-zA-Z]*X|--request|--method)[\s=]*([A-Za-z$]\w*)/.exec(all)?.[1]?.toUpperCase();
+  const sends = args.some(w => /^(-[a-zA-Z]*[dFT]|--(data|form|json|upload-file|post))/.test(w.text)) && !args.some(w => /^(-G|--get)$/.test(w.text));
+  if (!url || !(method ? !/^(GET|HEAD)$/.test(method) : sends)) return null;
+  const path = url.text.replace(/^(https?:\/\/)?[^/]+\//, '').replace(/\?.*$/, '');
+  const say = () => ({ action: `curl ${method ?? 'POST'} ${path}`, args: '' });
+  if (/registry\.npmjs\.org/.test(url.text) || (path === 'graphql' && REF_MUTATION.test(all))) return say();
+  return apiWrite(method ?? 'POST', path, url.dyn, [], say);
+}
+
+const TOOL = /^(?:(?:~|\.{1,2})?\/(?:\S*\/)?)?(git|gh|npm|pnpm|yarn|bun|curl|wget)(?:@[\w.^~-]+)?$/;
+const RUNNERS = new Set(['npx', 'bunx']);
+const PACKAGE_EXEC = new Set(['exec', 'x', 'dlx']);
+const SCRIPT_HOSTS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'source', '.', 'node', 'tsx', 'python', 'python3']);
+
+function toolAction(tool, args, src) {
+  if (tool === 'git') return gitAction(args, src);
+  if (tool === 'gh') return ghAction([null, ...args]);
+  if (tool === 'curl' || tool === 'wget') return curlAction(args);
+  return npmAction(tool, args);
+}
+
+/** The release actions the words of one command run, whatever wrapper stands before them. */
+function wordsActions(words, src) {
+  const found = [];
+  const add = a => { if (a) found.push(a); };
+  words.forEach((w, k) => {
+    const tool = w.dyn ? undefined : TOOL.exec(w.text)?.[1];
+    if (!tool) return;
+    // xargs adds words from its input.
+    const more = words.slice(0, k).some(x => /(^|\/)(xargs|parallel)$/.test(x.text)) ? [{ text: '$_', dyn: true, quoted: false, holes: [] }] : [];
+    add(toolAction(tool, [...words.slice(k + 1), ...more], src));
+  });
+  const [first, ...rest] = words;
+  if (!first) return found;
+  if (first.dyn) for (const tool of ['git', 'gh', 'npm']) if (rest[0] && !rest[0].dyn) add(toolAction(tool, rest, src));
+  const runner = words.findIndex((w, k) => RUNNERS.has(w.text) || (PACKAGE_EXEC.has(w.text) && /^(npm|pnpm|yarn|bun)$/.test(words[k - 1]?.text)));
+  const ran = (runner >= 0 ? words.slice(runner + 1) : words).find(w => !w.text.startsWith('-'));
+  const name = ran?.text.replace(/(.)@.*$/, '$1') ?? '';
+  const after = ran ? words[words.indexOf(ran) + 1]?.text : undefined;
+  const publishes = words.some((w, k) => /^(changeset|@changesets\/cli|lerna)(@.*)?$/.test(w.text) && words[k + 1]?.text === 'publish');
+  if ((RELEASE_TOOLS.has(name) || publishes || (name === 'nx' && after === 'release')) && !isDryRun(words)) add({ action: publishes ? 'a publish tool' : name, args: '' });
+  if (/^(make|just|task)$/.test(first.text) && rest.some(w => namesRelease(w.text))) add({ action: `${first.text} ${joined(rest)}`, args: '' });
+  const script = SCRIPT_HOSTS.has(first.text) ? (rest.some(w => /^(-n|--check|--test|-c|-e)$/.test(w.text)) ? undefined : rest.find(w => !w.text.startsWith('-'))) : first.text.includes('/') ? first : undefined;
+  if (script && namesRelease(base(script.text))) add({ action: `the script ${script.text}`, args: '' });
   return found;
 }
+const base = t => t.slice(t.lastIndexOf('/') + 1);
 
-/** The release actions a shell command runs, each { action, args }. */
-export function releaseActions(command, depth = 0) {
-  const nested = [];
-  let cmds;
-  try {
-    cmds = parse(command, nested);
-  } catch (e) {
-    if (e instanceof Unparseable) return fallbackActions(command);
-    throw e;
-  }
+function lineActions(line, covered, src, depth, filler = () => w => w) {
   const found = [];
-  const inner = [...nested];
-  for (const c of cmds) {
-    const a = actionOf(c.words, inner);
-    if (a) found.push(a);
-    if (readsStdin(c.words)) {
-      inner.push(...c.heredocs);
-      const from = c.pipedFrom;
-      if (from) {
-        inner.push(...from.heredocs);
-        const [p, ...rest] = program(from.words);
-        if (p === 'echo' || p === 'printf') inner.push(rest.filter(x => !/^-[neE]+$/.test(x)).join(' ').replace(/\\n/g, '\n'));
+  const inner = text => found.push(...wordActions(text, depth + 1));
+  for (const [at, cmd] of line.cmds.entries()) {
+    const words = body(cmd);
+    const fill = filler(at);
+    found.push(...wordsActions(words.map(w => (covered.has(w) ? { text: '_', dyn: false, quoted: true, holes: [] } : fill(w))), src));
+    for (const w of [...cmd.words, ...cmd.here, ...cmd.redirs.map(r => r.word), ...cmd.heredocs]) {
+      for (const h of w.holes) {
+        if (h.line) found.push(...lineActions(h.line, covered, src, depth));
+        else inner(src.slice(h.start, h.end).replace(/^(\$\(\(|\$\{|`)/, '').replace(/(\)\)|\}|`)$/, ''));
       }
+      // A text that is not proven harmless may be run by whatever receives it.
+      if (!covered.has(w) && /\s/.test(w.text)) inner(w.text);
     }
   }
-  if (depth < 4) for (const s of inner) found.push(...releaseActions(s, depth + 1));
   return found;
 }
 
-function currentVersion(dir) {
-  try {
-    const p = join(dir, 'package.json');
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')).version : undefined;
-  } catch { return undefined; }
+/** The words of a text that cannot be split: quotes dropped, cut at every separator. */
+function looseActions(text) {
+  const plain = text.replace(/\\\n/g, ' ').replace(/\$?['"]|\\/g, '');
+  const found = floorActions(plain);
+  for (const seg of plain.split(/&&|\|\||[;|\n()`]/)) {
+    const words = seg.split(/\s+/).filter(Boolean).map(t => ({ text: t, dyn: /[$*]/.test(t), quoted: false, holes: [] }));
+    found.push(...wordsActions(body({ words }), plain));
+  }
+  return found;
 }
 
-/** `npm version patch` from x.y.9 would make x.y.10. */
-function bumpBreaksRule(args, dir) {
-  if (!/^(patch|prepatch)\b/.test(args.trim())) return null;
-  const v = currentVersion(dir);
-  const m = v && v.match(/^(\d+)\.(\d+)\.(\d+)/);
-  return m && Number(m[3]) + 1 > MAX_PATCH ? `${m[1]}.${m[2]}.${Number(m[3]) + 1}` : null;
+function wordActions(text, depth = 0) {
+  if (depth > MAX_DEPTH) return /\b(git|gh|npm|pnpm|yarn|bun)\b/.test(text) ? [{ action: 'a command nested too deep to read', args: '' }] : [];
+  const line = tryRead(text);
+  return line ? lineActions(line, new Set(), text, depth) : looseActions(text);
 }
+
+/** read(), or undefined for a line it does not follow (a RangeError is a nesting past the stack). */
+function tryRead(text) {
+  if (text.length > MAX_READ) return undefined;
+  try { return read(text); } catch (e) {
+    if (e instanceof Unreadable || e instanceof RangeError) return undefined;
+    throw e;
+  }
+}
+
+/** The release actions of a Bash command, each { action, args, bump? }. */
+export function releaseActions(command) {
+  const s = String(command);
+  const line = tryRead(s);
+  if (!line) return [...floorActions(s), ...looseActions(s)];
+  const { spans, covered } = harmlessSpans(line);
+  const visible = blank(s, spans);
+  const filler = variableFiller(line, visible, s);
+  if (GIVE_UP.test(visible)) return [...floorActions(s), ...lineActions(line, new Set(), s, 0, filler)];
+  return [...floorActions(visible), ...lineActions(line, covered, s, 0, filler)];
+}
+
+// ── the decision ──
 
 const VERSION_FIELD = /"version"\s*:\s*"(\d+)\.(\d+)\.(\d+)/g;
 const fieldVersions = t => [...String(t ?? '').matchAll(VERSION_FIELD)].map(m => ({ text: `${m[1]}.${m[2]}.${m[3]}`, patch: Number(m[3]) }));
 
-function fileVersions(file) {
-  try { return existsSync(file) ? fieldVersions(readFileSync(file, 'utf8')).map(v => v.text) : []; } catch { return []; }
+function readOr(file, otherwise) {
+  try { return readFileSync(file, 'utf8'); } catch { return otherwise; }
+}
+
+/** `npm version patch` from x.y.9 would make x.y.10. */
+function bumpPastMax(bump, dir) {
+  if (!/^(patch|prepatch)$/.test(bump ?? '')) return undefined;
+  const v = fieldVersions(readOr(join(dir, 'package.json'), ''))[0];
+  return v && v.patch + 1 > MAX_PATCH ? v.text.replace(/\d+$/, String(v.patch + 1)) : undefined;
+}
+
+/** The text of a manifest before and after a Write, Edit or MultiEdit. */
+function manifestChange(tool, input, file) {
+  const before = readOr(file, undefined);
+  if (tool === 'Write') return { before, after: input.content };
+  const edits = tool === 'MultiEdit' ? (Array.isArray(input.edits) ? input.edits : []) : [input];
+  const olds = edits.map(e => String(e?.old_string ?? ''));
+  const news = edits.map(e => String(e?.new_string ?? ''));
+  // The whole file is compared, so an edit of the number alone is seen.
+  let after = before;
+  if (after !== undefined) olds.forEach((o, k) => { if (o) after = edits[k].replace_all ? after.split(o).join(news[k]) : after.replace(o, () => news[k]); });
+  return { before: `${before ?? ''}\n${olds.join('\n')}`, after: `${after ?? ''}\n${news.join('\n')}` };
 }
 
 export function decide(payload, dir = process.env.CLAUDE_PROJECT_DIR || payload?.cwd || process.cwd()) {
   const tool = payload?.tool_name;
   const input = payload?.tool_input ?? {};
-  const rule1 = v => `Release rule: no patch number past ${MAX_PATCH} (${v}). After x.y.${MAX_PATCH} the next release is x.(y+1).0.`;
+  const pastMax = v => ({ decision: 'deny', reason: `Release rule: no patch number past ${MAX_PATCH} (${v}). After x.y.${MAX_PATCH} the next release is x.(y+1).0.` });
 
   if (tool === 'Bash') {
     const actions = releaseActions(input.command ?? '');
     if (!actions.length) return null;
     for (const a of actions) {
       const bad = versionsIn(a.args).find(v => v.patch > MAX_PATCH);
-      if (bad) return { decision: 'deny', reason: rule1(bad.text) };
-      if (/ version$/.test(a.action)) {
-        const next = bumpBreaksRule(a.args, dir);
-        if (next) return { decision: 'deny', reason: rule1(`${a.action} ${a.args.trim()} would make ${next}`) };
-      }
+      if (bad) return pastMax(bad.text);
+      const next = bumpPastMax(a.bump, dir);
+      if (next) return pastMax(`${a.action} ${a.bump} would make ${next}`);
     }
+    const asks = actions.filter(a => !a.onlyVersion);
+    if (!asks.length) return null;
+    const hint = asks.every(a => a.hint) ? ` ${asks[0].hint}` : '';
     return {
       decision: 'ask',
-      reason: `Release action (${[...new Set(actions.map(a => a.action))].join(', ')}): no release without the user's explicit approval. Approve only if the user asked for this release.`,
+      reason: `Release action (${[...new Set(asks.map(a => a.action))].join(', ')}): no release without the user's explicit approval. Approve only if the user asked for this release.${hint}`,
     };
   }
 
   if (['Edit', 'Write', 'MultiEdit'].includes(tool)) {
     const file = String(input.file_path ?? '');
     if (!/(^|[\\/])(package\.json|plugin\.json)$/.test(file) || /node_modules[\\/]/.test(file)) return null;
-    // Only a version the change introduces counts: an edit that keeps the current version line is no release.
-    const pairs = tool === 'Write'
-      ? [{ had: fileVersions(file), after: input.content }]
-      : [{ before: input.old_string, after: input.new_string }, ...(input.edits ?? []).map(e => ({ before: e.old_string, after: e.new_string }))];
-    for (const { had, before, after } of pairs) {
-      const kept = new Set(had ?? fieldVersions(before).map(v => v.text));
-      const bad = fieldVersions(after).find(v => v.patch > MAX_PATCH && !kept.has(v.text));
-      if (bad) return { decision: 'deny', reason: rule1(`${bad.text} in ${file}`) };
-    }
+    const { before, after } = manifestChange(tool, input, file);
+    const kept = new Set(fieldVersions(before).map(v => v.text));
+    const bad = fieldVersions(after).find(v => v.patch > MAX_PATCH && !kept.has(v.text));
+    if (bad) return pastMax(`${bad.text} in ${file}`);
   }
   return null;
 }
