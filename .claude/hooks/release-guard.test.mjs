@@ -86,6 +86,30 @@ test('a program that something else on the line configures does not make a saved
   ], 'ask');
 });
 
+test('text saved in the session folder is harmless; what runs from there or beside it is not', () => {
+  const dir = '/Users/x/.claude/jobs/1a2b/tmp';
+  each([
+    `cat > ${dir}/pr.md <<'EOF'\nAsks before npm publish.\nEOF\ngh pr create --title x --body-file ${dir}/pr.md`,
+    `cat > ${dir}/msg.txt <<'EOF'\nfix: don't npm publish\nEOF\ngit commit -q -F ${dir}/msg.txt && git push origin fix/x`,
+    `echo "later: git tag v1.2.3" >> ${dir}/notes.md`, 'echo "npm publish" > ~/.claude/projects/p/notes.md',
+    `grep -rn "npm publish" . > ${dir}/hits.txt; wc -l ${dir}/hits.txt`, `cd ${dir} && echo "npm publish" > notes.md`,
+  ], 'silent');
+  each([
+    'echo "npm publish" >> ~/.zshrc', 'echo "npm publish" > ~/.claude/settings.json', 'echo "npm publish" > /Users/x/.claude/hooks/a.sh', 'echo "npm publish" > ~/.claude/jobs.sh',
+    `echo "npm publish" > ${dir}/r/.git/hooks/pre-push`, `echo "npm publish" > ${dir}/r.sh; bash ${dir}/r.sh`, `echo "npm publish" > ${dir}/r.sh && ${dir}/r.sh`,
+  ], 'ask');
+});
+
+test('only the text fields of an issue or PR are text to gh api', () => {
+  each(['gh api repos/o/r/issues/1/comments -f body="npm publish"', 'gh api repos/o/r/pulls -f title="npm publish" -f head=x'], 'silent');
+  each(['gh api repos/o/r/contents/run.sh -X PUT -f body="npm publish"', 'gh api repos/o/r/dispatches -f body="npm publish"', 'gh api repos/o/r/issues -f run="npm publish"'], 'ask');
+});
+
+test('a release script asks whether a shell runs it or it runs by its path', () => {
+  each(['./publish.sh', 'scripts/release.sh --yes', '/r/scripts/deploy.mjs', 'bash scripts/publish.sh', 'node scripts/release.mjs'], 'ask');
+  each(['./build.sh', 'scripts/release-notes.sh', 'bash -n scripts/publish.sh', 'node scripts/release-notes.mjs 0.3.0'], 'silent');
+});
+
 test('a push that asks only for its variable says how to avoid the question', () => {
   const reason = command => decide({ tool_name: 'Bash', tool_input: { command } }, at5).reason;
   assert.match(reason('git push origin "$B"'), /HEAD or "refs\/heads\/\$BRANCH"/);
@@ -163,6 +187,11 @@ test('package.json and plugin.json: a new version past patch 9 is denied; keepin
   assert.equal(change('Edit', pkg, { old_string: '9', new_string: '10' }), 'deny');
   assert.equal(change('MultiEdit', pkg, { edits: [{ old_string: '0.2.9', new_string: '0.2.X' }, { old_string: 'X', new_string: '10' }] }), 'deny');
   assert.equal(change('Edit', pkg, { old_string: '0.2.9', new_string: '0.3.0' }), 'silent');
+  // replace_all reaches the version field although the first match is elsewhere.
+  const twice = join(dirWith('0.2.9'), 'package.json');
+  writeFileSync(twice, `{ "description": "since 0.2.9", ${field('0.2.9')} }`);
+  assert.equal(change('Edit', twice, { old_string: '0.2.9', new_string: '0.2.10', replace_all: true }), 'deny');
+  assert.equal(change('Edit', twice, { old_string: 'since 0.2.9', new_string: 'since 0.2.10' }), 'silent');
   const late = join(dirWith('0.2.11'), 'package.json');
   assert.equal(change('Write', late, { content: `{ ${field('0.2.11')}, "private": false }` }), 'silent');
   assert.equal(change('Edit', late, { old_string: '{', new_string: '{ "a": 1,' }), 'silent');

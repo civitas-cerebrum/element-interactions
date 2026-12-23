@@ -23,7 +23,8 @@
 // Known limits, accepted for that reason:
 //   - Release text saved to a file that a later command, a hook manager or `rg --pre` runs; text built from pieces.
 //   - A script, make target or tool that releases under a name that does not say so.
-//   - A tag pushed by a name that looks like a branch (`git push origin release-tag`).
+//   - A tag pushed by a name that looks like a branch (`git push origin release-tag`), and `gh run rerun` of a
+//     failed publish run: the line does not say what it repeats.
 //   - A branch variable set in an earlier command asks (`git push origin "$BRANCH"`): push HEAD or
 //     "refs/heads/$BRANCH" instead. So do a mention of release words inside `case`, `find -exec`, `node -e` and
 //     `python -c`, or beside exec, eval, alias or a function.
@@ -296,8 +297,9 @@ const INERT = new Set([...FILTERS, 'echo', 'printf', 'ls', 'cd', 'mkdir', 'touch
 const INERT_GIT = new Set(['add', 'commit', 'status', 'diff', 'log', 'show', 'push', 'pull', 'fetch', 'checkout', 'switch', 'branch', 'rev-parse', 'stash', 'merge', 'tag', 'symbolic-ref', 'describe', 'ls-files', 'ls-remote', 'for-each-ref']);
 const INERT_GH = new Set(['pr', 'issue', 'api', 'run', 'release', 'repo', 'search', 'workflow']);
 const RUNS_A_PROGRAM = /^--(upload-pack|receive-pack|exec|ext|op|pre|hostname-bin|compress-program)/;
-// Files that git, GitHub or the next shell runs: hooks, workflows, dotfiles, anything in a dot directory of the home.
-const RUN_BY_OTHERS = /(^|\/)(\.git|\.github|\.husky|\.?git-?hooks|hooks)(\/|$)|(^|\/)\.[^/.][^/]*$|^(~|\/(Users|home)\/[^/]+|\/root)\/\./;
+// Files that git, GitHub or the next shell runs: hooks, workflows, dotfiles, anything in a dot directory of the home
+// but a session's own folder, where agents keep PR texts and commit messages.
+const RUN_BY_OTHERS = /(^|\/)(\.git|\.github|\.husky|\.?git-?hooks|hooks)(\/|$)|(^|\/)\.[^/.][^/]*$|^(~|\/(Users|home)\/[^/]+|\/root)\/\.(?!claude\/(jobs|projects)\/)/;
 // With one of these visible on the line, a harmless text can be run after all, or a program is not what its name says.
 const GIVE_UP = /\$_\b|\$\{_\b|\b(alias|exec|eval)\b|\bfunctions?\s*[\w[]|[\w-]\s*\(\)/;
 
