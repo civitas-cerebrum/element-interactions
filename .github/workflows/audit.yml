@@ -155,6 +155,13 @@ jobs:
           echo "count=${opened}" >> "$GITHUB_OUTPUT"
           echo "Open PRs on $FIX_BRANCH after dispatch: ${opened:-<lookup failed>}"
 
+      # cheerio is replaced by a placeholder in this repository's own tree, so the
+      # audit above cannot see it. This fails once the newest cheerio is clean and
+      # the placeholder has to go.
+      - name: 🧹 Is the cheerio placeholder still needed?
+        if: always()
+        run: node tools/no-cheerio/check.mjs
+
       # The honest verdict. Green means either nothing was found, or something
       # was found AND there is now an open PR to fix it. Red means a finding is
       # sitting unactioned and needs a human.

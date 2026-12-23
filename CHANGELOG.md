@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Known
+
+- **With `webdriverio` installed, `npm audit` reports findings in `domutils`, `parse5` and `css-what`**, some of them
+  high. Only platform (Android, iOS) projects have it; web-only projects do not. The packages come with `cheerio`,
+  which WebdriverIO loads for its `getHTML()` command and this package never calls. The fix is in `cheerio`'s main
+  branch and arrives with its first release after 1.2.0, through a normal update. This repository's own audit does not
+  show them, because it replaces `cheerio` by a placeholder (`tools/no-cheerio`).
+
 ### Added
 
 - **`steps.whenItAppears(elementName, pageName, handler, options?)` and `steps.stopWatching(elementName, pageName)`:

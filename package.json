@@ -32,6 +32,7 @@
     "@playwright/test": "^1.61.0",
     "@types/debug": "^4.1.13",
     "@types/node": "^20.0.0",
+    "cheerio": "file:tools/no-cheerio",
     "pg": "^8.13.0",
     "typescript": "^5.0.0",
     "webdriverio": "^10.2.0"
@@ -71,6 +72,7 @@
     "dotenv": "^17.3.1"
   },
   "overrides": {
+    "cheerio": "$cheerio",
     "nodemailer": "^10.3.1",
     "html-to-text": "10.0.1",
     "readdir-glob": {

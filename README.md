@@ -546,6 +546,8 @@ The same `Steps` API drives native apps on Android and iOS through [Appium](http
 npm i -D webdriverio@^10
 ```
 
+With `webdriverio` installed, `npm audit` in your project reports findings, some of them high, in `domutils`, `parse5` and `css-what`. They come from `cheerio`, which WebdriverIO loads only for its `getHTML()` command; this package never calls it. They go away with the first `cheerio` release after 1.2.0, through a normal update. Web-only projects, without `webdriverio`, do not have them.
+
 It is imported on the first session start, never at load time; a platform run without it fails with `webdriverio is not installed: install webdriverio@^10 ...`. WebdriverIO 10 declares Node `>=22.23.4 <23 || >=24.22.1 <25 || >=26.12.1` in its `engines`; use a matching Node version for platform runs.
 
 You also need an Appium server with the UiAutomator2 (Android) and/or XCUITest (iOS) driver, and a device, emulator or simulator it can reach. Appium 3 and Appium 4 servers are both supported ([Appium versions](#appium-versions)).
