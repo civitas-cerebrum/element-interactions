@@ -1,11 +1,11 @@
 // Tests for release-guard.mjs: node --test .claude/hooks/release-guard.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { apiCall, decide } from './release-guard.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -17,7 +17,7 @@ const each = (commands, want, dir) => { for (const c of commands) assert.equal(b
 // ── the recorded payloads ──
 
 const payloads = JSON.parse(readFileSync(join(here, 'release-guard.payloads.json'), 'utf8'));
-const recorded = [...payloads.releases, ...payloads.reads, ...payloads.branches].map(p => [p, at5]).concat(payloads.extra.map(p => [p, at9]));
+const recorded = [...payloads.releases, ...payloads.reads, ...payloads.branches, ...payloads.commands].map(p => [p, at5]).concat(payloads.extra.map(p => [p, at9]));
 
 test('property: what the first guard stopped is stopped, unless it is a recorded harmless mention', () => {
   for (const [p, dir] of recorded) {
@@ -215,6 +215,26 @@ test('nested shells are read, and past the limit a command that names a tool ask
   const nest = (c, times) => (times ? nest(`bash -c "${c.replace(/[\\"]/g, '\\$&')}"`, times - 1) : c);
   each([nest('gh "release" new v1', 2), nest('gh "release" new v1', 8), nest('git status', 8)], 'ask');
   each([nest('git status', 2)], 'silent');
+});
+
+test('the registration runs the guard of its own project and is quiet everywhere else', () => {
+  const settings = JSON.parse(readFileSync(join(here, '..', 'settings.json'), 'utf8'));
+  const { command } = settings.hooks.PreToolUse.flatMap(e => e.hooks).find(h => h.command.includes('release-guard.mjs'));
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm version patch' } });
+  const run = (projectDir, cwd) => {
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir };
+    if (projectDir === undefined) delete env.CLAUDE_PROJECT_DIR;
+    const r = spawnSync('sh', ['-c', command], { input, cwd, env, encoding: 'utf8' });
+    return [r.status, r.stdout, r.stderr];
+  };
+  const elsewhere = mkdtempSync(join(tmpdir(), 'rg-'));
+  const repo = dirWith('0.2.9');
+  mkdirSync(join(repo, '.claude', 'hooks'), { recursive: true });
+  copyFileSync(join(here, 'release-guard.mjs'), join(repo, '.claude', 'hooks', 'release-guard.mjs'));
+  assert.match(run(repo, elsewhere)[1], /"deny"/);
+  // Started elsewhere, the file of the repository the session stands in is not run.
+  spawnSync('git', ['init', '-q', repo]);
+  for (const project of [elsewhere, undefined]) assert.deepEqual(run(project, repo), [0, '', '']);
 });
 
 test('a huge or deeply nested command is judged quickly', () => {
