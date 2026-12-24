@@ -5,7 +5,14 @@
 ### Security
 
 - **Up to 0.4.1, every project has `domutils` findings (high) in `npm audit`**, through `email-client` and its mail
-  parser. Upgrade to this version; web-only projects then have none.
+  parser. Upgrade to this version; web-only projects then have none. It uses `email-client` `^0.1.0`, up from
+  `^0.0.10`. For tests that read mails this means:
+  - Node.js 20.19 or later is needed.
+  - The `text` of a mail that has only HTML keeps its layout for well-formed HTML; for broken or very deeply nested
+    HTML it can differ.
+  - Usual senders such as `support@shop.example <bounce@mail.shop.example>` have their address back, which a fresh
+    install of 0.4.1 loses. A few malformed ones, such as `a@x.example b@x.example`, have none. The changelog of
+    `email-client` lists both.
 - **With `webdriverio` installed, `npm audit` still reports findings**, some of them high, in `domutils`, `parse5` and
   `css-what` (through `cheerio`) and moderate ones in `minimatch`. Only platform (Android, iOS) projects have it.
   WebdriverIO loads `cheerio` only for its `getHTML()` command, which this package never calls. The first three go away

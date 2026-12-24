@@ -14,6 +14,6 @@ test.describe('the cheerio placeholder', () => {
     test('none of the packages it keeps out are installed', () => {
         const lock = JSON.parse(readFileSync(join(__dirname, '..', 'package-lock.json'), 'utf8')) as { packages: Record<string, unknown> };
         const installed = Object.keys(lock.packages).map(p => p.replace(/^.*node_modules\//, ''));
-        for (const name of ['css-what', 'css-select', 'parse5']) expect(installed).not.toContain(name);
+        for (const name of ['css-what', 'css-select', 'parse5', 'domutils', 'htmlparser2']) expect(installed).not.toContain(name);
     });
 });
