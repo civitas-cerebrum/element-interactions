@@ -1,0 +1,7 @@
+{
+  "name": "cheerio",
+  "version": "1.99.0",
+  "description": "Placeholder for cheerio in this repository's own dependency tree; see index.js.",
+  "private": true,
+  "main": "index.js"
+}

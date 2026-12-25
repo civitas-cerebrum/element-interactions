@@ -31,6 +31,9 @@ jobs:
       - name: 🧩 Install dependencies
         run: npm ci
 
+      - name: 📦 Publishable dependencies
+        run: npm run check:publishable
+
       - name: 🛠️ Build package
         run: npm run build
 

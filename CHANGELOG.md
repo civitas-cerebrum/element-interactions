@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Security
+
+- **`domutils` findings (high) in `npm audit` are gone for projects without `webdriverio`.** They came through
+  `email-client` and `mailparser`, for every project whose lockfile has `mailparser` 3.15.10 or older. A new install of
+  0.4.1 has none since `mailparser` 3.15.11 (2026-12-25). This version uses `email-client` `^0.1.0`, up from `^0.0.10`,
+  which holds its own copy of `mailparser`: `npm audit` can't show an advisory on that copy, so the `email-client`
+  repository checks for one every week.
+- **For tests that read mails, `email-client` 0.1.0 changes this:**
+  - The `text` of a mail that has only HTML keeps its layout for well-formed HTML; for broken or very deeply nested
+    HTML it can differ.
+  - Usual senders such as `support@shop.example <bounce@mail.shop.example>` have their address back, which a new
+    install of 0.4.1 loses. A few malformed ones, such as `a@x.example b@x.example`, have none. The changelog of
+    `email-client` lists both.
+- **Node.js 20.19 or later is needed to load this package.** That is not new: 0.4.1 fails on older versions too.
+- **With `webdriverio` installed, `npm audit` still reports findings**, some of them high, in `domutils`, `parse5` and
+  `css-what` (through `cheerio`) and moderate ones in `minimatch` and `glob`. Only platform (Android, iOS) projects have it.
+  WebdriverIO loads `cheerio` only for its `getHTML()` command, which this package never calls. The first three go away
+  once `cheerio` and its `cheerio-select` have released their fixed versions; there is no date yet. This repository's
+  own audit does not show what comes with `cheerio`, because it replaces it by a placeholder (`tools/no-cheerio`).
+
 ### Added
 
 - **`steps.whenItAppears(elementName, pageName, handler, options?)` and `steps.stopWatching(elementName, pageName)`:
