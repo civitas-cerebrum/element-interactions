@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-28
 
 ### Security
 
@@ -9,12 +9,12 @@
   0.4.1 has none since `mailparser` 3.15.11 (2026-12-25). This version uses `email-client` `^0.1.0`, up from `^0.0.10`,
   which holds its own copy of `mailparser`: `npm audit` can't show an advisory on that copy, so the `email-client`
   repository checks for one every week.
-- **For tests that read mails, `email-client` 0.1.0 changes this:**
-  - The `text` of a mail that has only HTML keeps its layout for well-formed HTML; for broken or very deeply nested
-    HTML it can differ.
-  - Usual senders such as `support@shop.example <bounce@mail.shop.example>` have their address back, which a new
-    install of 0.4.1 loses. A few malformed ones, such as `a@x.example b@x.example`, have none. The changelog of
-    `email-client` lists both.
+- **Usual senders have their address back in tests that read mails.** This is why the update is worth having even where
+  `npm audit` is clean already: a new install of 0.4.1 finds no address in a sender such as
+  `support@shop.example <bounce@mail.shop.example>`, so a filter on it matches nothing. `email-client` 0.1.0 does. A few
+  malformed senders, such as `a@x.example b@x.example`, have none. The changelog of `email-client` lists both.
+- **The `text` of a mail that has only HTML** keeps its layout for well-formed HTML; for broken or very deeply nested
+  HTML it can differ.
 - **Node.js 20.19 or later is needed to load this package.** That is not new: 0.4.1 fails on older versions too.
 - **With `webdriverio` installed, `npm audit` still reports findings**, some of them high, in `domutils`, `parse5` and
   `css-what` (through `cheerio`) and moderate ones in `minimatch` and `glob`. Only platform (Android, iOS) projects have it.
