@@ -546,7 +546,7 @@ The same `Steps` API drives native apps on Android and iOS through [Appium](http
 npm i -D webdriverio@^10
 ```
 
-With `webdriverio` installed, `npm audit` in your project reports findings, some of them high, in `domutils`, `parse5` and `css-what` (through `cheerio`) and moderate ones in `minimatch`. WebdriverIO loads `cheerio` only for its `getHTML()` command, which this package never calls. The first three go away once `cheerio` and its `cheerio-select` have released their fixed versions; there is no date yet. Projects without `webdriverio` have none of them.
+With `webdriverio` installed, `npm audit` in your project reports findings, some of them high, in `domutils`, `parse5` and `css-what` (through `cheerio`) and moderate ones in `minimatch` and `glob`. WebdriverIO loads `cheerio` only for its `getHTML()` command, which this package never calls. The first three go away once `cheerio` and its `cheerio-select` have released their fixed versions; there is no date yet. Projects without `webdriverio` have none of them.
 
 It is imported on the first session start, never at load time; a platform run without it fails with `webdriverio is not installed: install webdriverio@^10 ...`. WebdriverIO 10 declares Node `>=22.23.4 <23 || >=24.22.1 <25 || >=26.12.1` in its `engines`; use a matching Node version for platform runs.
 

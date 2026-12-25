@@ -73,7 +73,6 @@
   },
   "overrides": {
     "cheerio": "$cheerio",
-    "nodemailer": "^10.3.1",
     "readdir-glob": {
       "minimatch": "^11.0.8"
     }
